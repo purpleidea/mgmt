@@ -29,7 +29,28 @@
 
 package coreembedded
 
+import (
+	"fmt"
+	iofs "io/fs"
+
+	"github.com/purpleidea/mgmt/engine"
+	"github.com/purpleidea/mgmt/lang/embedded"
+)
+
 const (
 	// ModuleName is the prefix given to all the functions in this module.
 	ModuleName = "embedded"
 )
+
+// lookupModule returns the fs of the named embedded module. The name is the
+// same one that it's imported with, eg: `embedded/provisioner`. It's part of a
+// vardir path, so it must be a valid relative path, without any empty or dot
+// dir elements, so that it can't leave the prefix.
+// XXX: A nested module, eg: `embedded/a/b`, would share its dir with the `/b/`
+// dir of `embedded/a`, but no module is nested like that yet.
+func lookupModule(module string) (engine.Fs, error) {
+	if !iofs.ValidPath(module) || module == "." {
+		return nil, fmt.Errorf("invalid module name: `%s`", module)
+	}
+	return embedded.Lookup(module)
+}

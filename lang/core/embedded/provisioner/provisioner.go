@@ -41,6 +41,7 @@ import (
 	"os"
 	"os/user"
 	"strings"
+	"time"
 
 	"github.com/purpleidea/mgmt/cli"
 	"github.com/purpleidea/mgmt/entry"
@@ -118,7 +119,8 @@ type localArgs struct {
 	// address of the interface, unless the router is specified. With a mac
 	// address, the ip is optional, and if it's set, then the host is only
 	// provisioned if the other dhcp server gave it that ip. Without a mac
-	// address, you must specify either ProxyRange or ProxyForce.
+	// address, we only install the hosts in the inventory, unless you
+	// specify ProxyRange or ProxyForce.
 	Proxy bool `arg:"--proxy" help:"use proxy dhcp with an existing dhcp server" func:"cli_proxy"`
 
 	// ProxyRange is the network with cidr that the other dhcp server must
@@ -130,7 +132,7 @@ type localArgs struct {
 	// network with proxy dhcp. This will erase the disk of every host which
 	// tries to boot from the network, so be careful! This is only used
 	// without a mac address.
-	ProxyForce bool `arg:"--proxy-force" help:"with --proxy, provision any host on the whole network" func:"-"` // cli only
+	ProxyForce bool `arg:"--proxy-force" help:"with --proxy, provision any host on the whole network" func:"cli_proxy_force"`
 
 	// Prefix is a directory to store some provisioner specific state such
 	// as cached distro packages. It can be safely deleted. If you don't
@@ -191,9 +193,11 @@ type localArgs struct {
 
 	// host
 
-	// Mac is the mac address of the host that we'd like to provision. If
-	// you omit this, than we will attempt to provision any computer which
-	// asks.
+	// Mac is the mac address of the host that we'd like to provision. It's
+	// installed once each time that we start. Its name is HandoffHostname,
+	// or mgmt0 if that's not set. If you omit this, then on our own network
+	// we provision any computer which asks, and with proxy dhcp, only the
+	// ones in the inventory, unless you specify ProxyRange or ProxyForce.
 	Mac *net.HardwareAddr `arg:"--mac" help:"mac address to provision" func:"cli_mac"`
 
 	// IP is the address of the host to provision. It must include the /cidr
@@ -265,6 +269,8 @@ type localArgs struct {
 
 	// HandoffHostname specifies that we want to handoff a hostname to set
 	// on this machine. This is useful to make initial code handoff easier.
+	// With a mac address, it's also the name of that host, eg: the name of
+	// its child in the remote handoff.
 	HandoffHostname string `arg:"--handoff-hostname" help:"hostname to handoff to host" func:"cli_handoff_hostname"` // eg: server1
 
 	// BmcURI specifies the BMC connect string we want to use for this host.
@@ -291,6 +297,11 @@ type provisioner struct {
 
 	// ssh public key in the authorized_keys format
 	sshkey string
+
+	// run is a new token each time that we start, which the host that we
+	// install with a mac address gets, so that it's installed once in each
+	// run, and which tells the inventory which children are running now.
+	run string
 }
 
 // Init implements the Initable interface which lets us collect some data and
@@ -729,6 +740,9 @@ func (obj *provisioner) Customize(a interface{}) (*cli.RunArgs, error) {
 		obj.password = p // salted
 	}
 
+	obj.run = time.Now().UTC().Format(time.RFC3339Nano) // a valid token
+	obj.init.Logf("run: %s", obj.run)
+
 	if obj.localArgs.Check {
 		obj.init.Logf("stopping after check stage...")
 		runArgs.RunLang.CheckOnly = true
@@ -781,9 +795,11 @@ func (obj *provisioner) checkProxy(existing bool) error {
 		return nil
 	}
 
-	// Any host in the range gets provisioned, which erases its disk!
+	// Any host in the range gets provisioned, which erases its disk! So
+	// without either of these, we only install the hosts in the inventory.
 	if args.ProxyRange == "" && !args.ProxyForce {
-		return fmt.Errorf("--proxy without --mac needs --proxy-range, or --proxy-force for the whole network")
+		obj.init.Logf("proxy: only the hosts in the inventory")
+		return nil
 	}
 	if args.Bios {
 		return fmt.Errorf("--bios hosts can't be provisioned with --proxy without --mac")
@@ -877,6 +893,20 @@ func (obj *provisioner) Register(moduleName string) error {
 			//localArgs := *obj.localArgs // optional
 			return &types.StrValue{
 				V: obj.password,
+			}, nil
+		},
+	})
+	simple.ModuleRegister(moduleName, "cli_run", &simple.Scaffold{
+		I: &simple.Info{
+			Pure: false,
+			Memo: false,
+			Fast: false,
+			Spec: false,
+		},
+		T: types.NewType("func() str"),
+		F: func(ctx context.Context, input []types.Value) (types.Value, error) {
+			return &types.StrValue{
+				V: obj.run, // a new token each time that we start
 			}, nil
 		},
 	})

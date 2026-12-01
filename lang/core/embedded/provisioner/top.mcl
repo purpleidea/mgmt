@@ -37,11 +37,14 @@ import "embedded/provisioner" # embedded import
 import "handoff/" # the --handoff-remote module, which the cli puts beside us
 
 # With --handoff-remote, once a host is installed, we run mgmt on it over ssh,
-# and it gets this same deploy, so this is the part of it which runs there. Its
-# name is mgmt0, or without a mac address, it's mgmt with its own one added, eg:
-# mgmt-001122334455, since then we can install any number of hosts.
+# and it gets this same deploy, so this is the part of it which runs there. With
+# --mac, its name is --handoff-hostname, or mgmt0. Without a mac address, it's
+# mgmt with its own one added, eg: mgmt-001122334455, since then we can install
+# any number of hosts. A machine in the inventory has its name from there. The
+# child class tells us that it's running.
 if remote.is_child() {
 	include handoff.host(remote.name())
+	include provisioner.child(remote.name())
 } else {
 	# TODO: get all of the values first from the cli config file, and then a webui
 	include provisioner.base(struct{
@@ -82,6 +85,7 @@ if remote.is_child() {
 			}
 		}
 	}
+	$run = provisioner.cli_run() # a new token each time that we start
 	$host_config = struct{
 		#repo => $repo.uid, # type unification performance is very slow here
 		repo => $uid,
@@ -105,14 +109,52 @@ if remote.is_child() {
 		handoff_module_path => provisioner.cli_handoff_module_path(),
 		handoff_hostname => provisioner.cli_handoff_hostname(),
 		bmc_uri => provisioner.cli_bmc_uri(),
+		token => $run, # so that a host is installed once in each run
 	}
-	# TODO: do we need a usable name anywhere?
+
+	# With --mac, we install that one host, once each time that we start,
+	# since it has the token of this run. Without a mac address, a range
+	# installs any host which asks, but with proxy dhcp, that's on the
+	# network that you already have, so only with --proxy-range or
+	# --proxy-force. Without either of them, we only install the hosts in
+	# the inventory.
 	$mac = provisioner.cli_mac()
-	if $mac == "" { # provision any host which asks
-		include base.range("mgmt", $host_config) as host # names hosts mgmt-<mac>
+	$hostname = provisioner.cli_handoff_hostname()
+	$name = if $hostname == "" {
+		"mgmt0"
 	} else {
-		include base.host("mgmt0", $host_config) as host
+		$hostname
 	}
+	$no_problems []str = []
+	if $mac != "" {
+		include base.install($name, $host_config, $no_problems)
+	} else {
+		if not provisioner.cli_proxy() or provisioner.cli_proxy_range() != "" or provisioner.cli_proxy_force() {
+			include base.range("mgmt", $host_config) as host # names hosts mgmt-<mac>
+		}
+	}
+
+	# The inventory is always on. It shows the host from --mac too, which it
+	# can't take the name or the mac of. Its machines get the remote handoff
+	# with --handoff-remote, and otherwise they're only installed.
+	$no_others map{str: struct{mac str; token str}} = {}
+	include base.inventory(struct{
+		sshkey => provisioner.cli_ssh_key(),
+		password => provisioner.cli_password(),
+		ipxe => provisioner.cli_ipxe(),
+		handoff => if $handoff == "remote" {
+			"remote"
+		} else {
+			""
+		},
+		run => $run,
+		repos => [$uid],
+		others => if $mac == "" {
+			$no_others
+		} else {
+			{$name => struct{mac => $mac, token => $run}}
+		},
+	})
 
 	# Once each host is installed, this runs mgmt on it and it prints a msg
 	# when that's finished. Without a mac address, that's any host which
@@ -123,7 +165,7 @@ if remote.is_child() {
 			hosts => if $mac == "" {
 				$no_hosts
 			} else {
-				{$mac => "mgmt0"}
+				{$mac => $name}
 			},
 			any => $mac == "",
 		})

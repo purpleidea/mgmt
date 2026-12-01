@@ -128,6 +128,11 @@ func roles($name) {
 	(decode_inventory(world.try_getval($inventory_key) <|> "{}")->machines[$name] <|> $no_machine)->roles
 }
 
+# is_ipv4_cidr checks an address in the same form that dhcp:host accepts.
+func is_ipv4_cidr($ip str) bool {
+	$ip == golang_strings.trim_space($ip) and (net.ip_in_cidr(net.cidr_to_ip($ip), "0.0.0.0/0") <|> false)
+}
+
 # host_problems returns what's wrong with a host that someone asked us to
 # install under this name, or an empty list. Anyone with access to our etcd can
 # ask for a host, so we check everything that would otherwise stop us, eg: with
@@ -135,7 +140,7 @@ func roles($name) {
 # name must only be used by one host, so if the record of another host has this
 # name, such as an svc host, then we wait until it's gone, since two of them
 # would conflict.
-func host_problems($name, $mac, $ip, $uid, $bios, $proxy, $handoff, $sshkey, $token, $hosts, $network) {
+func host_problems($name, $mac, $ip, $uid, $bios, $proxy, $ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources) {
 	iter.filter([
 		if len(iter.filter(map.keys($hosts), func($m) {
 			$m != $mac and ($hosts[$m] <|> $no_record)->name == $name
@@ -160,8 +165,28 @@ func host_problems($name, $mac, $ip, $uid, $bios, $proxy, $handoff, $sshkey, $to
 		} else {
 			""
 		},
+		if $ip != "" and not is_ipv4_cidr($ip) {
+			"its ip must be an IPv4 CIDR"
+		} else {
+			""
+		},
 		if $proxy and $bios and $ip != "" {
 			"a bios host can't have an ip with proxy dhcp"
+		} else {
+			""
+		},
+		if $ipxe and $bios {
+			"iPXE needs a UEFI host"
+		} else {
+			""
+		},
+		if $ipxe and ($ipxe_efi_sources[os.parse_distro_uid($uid)->arch] <|> "") == "" {
+			"iPXE isn't available for its architecture"
+		} else {
+			""
+		},
+		if $proxy and golang_strings.has_prefix($uid, "debian12-") and not $ipxe {
+			"Debian 12 needs iPXE with proxy DHCP"
 		} else {
 			""
 		},
@@ -1908,10 +1933,11 @@ class base:request($name, $config, $extra) {
 	$token str = $config->token <|> ""
 	$bios bool = $config->bios <|> false
 	$host_proxy bool = $config->proxy <|> false
+	$host_ipxe bool = $config->ipxe <|> false
 
 	$record = $hosts[$mac] <|> $no_record
 	$recorded = $mac in map.keys($hosts) # it has reported to us
-	$problems = list.concat(host_problems($name, $mac, $ip, $uid, $bios, $host_proxy, $handoff, $sshkey, $token, $hosts, $network), $extra) # export this value to parent scope
+	$problems = list.concat(host_problems($name, $mac, $ip, $uid, $bios, $host_proxy, $host_ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $extra) # export this value to parent scope
 
 	# Once it's installed, it has a record from this install, which has our
 	# token, and which is either new, or it already has our name since we
@@ -2061,6 +2087,7 @@ class base:inventory($config) {
 	$sshkey = $config->sshkey <|> ""
 	$password = $config->password <|> ""
 	$handoff = $config->handoff <|> ""
+	$ipxe = $config->ipxe <|> false
 	$run = $config->run <|> ""
 	$no_repos []str = []
 	$repos = $config->repos <|> $no_repos
@@ -2096,6 +2123,7 @@ class base:inventory($config) {
 			$flavour str = $m->flavour
 			$ip str = $m->ip
 			$bios bool = $m->bios
+			$host_ipxe = $ipxe and not $bios # only UEFI has an iPXE image
 			$luks bool = $m->luks
 			$token str = $m->install
 
@@ -2135,6 +2163,7 @@ class base:inventory($config) {
 				ip => $ip, # only needed on our own network
 				proxy => $proxy, # it must match the base
 				bios => $bios,
+				ipxe => $host_ipxe,
 				password => $password, # openssl passwd -6
 				sshkey => $sshkey, # root ssh pub key to add
 				luks => $luks,
@@ -2143,7 +2172,7 @@ class base:inventory($config) {
 				token => $token,
 			}, $problems)
 
-			include status($name, $mac, $token, list.concat(host_problems($name, $mac, $ip, $uid, $bios, $proxy, $handoff, $sshkey, $token, $hosts, $network), $problems), $children, $run)
+			include status($name, $mac, $token, list.concat(host_problems($name, $mac, $ip, $uid, $bios, $proxy, $host_ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $problems), $children, $run)
 		}
 	}
 

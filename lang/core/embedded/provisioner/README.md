@@ -98,7 +98,8 @@ instead of running the provisioner. Your code installs `htop` and writes
 `/etc/motd` on the host.
 5. Your `remote:done "mgmt0"` resource tells the provisioner that it's done, so
 it records that, stops the child, and then it prints a message which says:
-`mgmt0 has finished its remote handoff`. It won't run your code there again.
+`mgmt0 has finished its remote handoff`. It won't install that host, or run
+your code there, again, until you run the tool again.
 
 ### Without a mac address
 
@@ -106,7 +107,8 @@ If you leave out `--mac`, then the provisioner installs any host which boots
 from its network, and each one of them gets the remote handoff. They have no
 names of their own, so each is named `mgmt` with its mac address added, such as
 `mgmt-001122334455`, and that's the name your `host` class gets. With `--proxy`,
-that's your existing network, so you must say which hosts that is:
+that's your existing network, so it only installs the machines in the inventory
+(see below), unless you say which other hosts to install:
 
 ```bash
 mgmt provisioner --proxy --proxy-force --handoff-remote handoff/
@@ -127,13 +129,15 @@ host, and the provisioner logs in with the matching private key, which must be
 in the `~/.ssh/` dir of the user that runs it. With `sudo` that's root. It
 defaults to `~/.ssh/id_ed25519.pub` if that exists, so you usually don't need
 it. Use `--ssh-key ''` to not authorize any key.
-* `--mac` picks the one host to install. Without it, every host that boots from
-the network is installed. (See above.) You don't need `--ip`, since the host
-tells us its ip once it's installed.
+* `--mac` picks the one host to install, once each time that the tool runs.
+Without it, every host that boots from the network is installed, or with
+`--proxy`, only the ones in the inventory. (See above.) You don't need `--ip`,
+since the host tells us its ip once it's installed.
 * `--handoff-module-path DIR` is the module path that your module imports from.
-* `--handoff-hostname NAME` sets the hostname of the host. The child always uses
-its name, such as `mgmt0`, as its hostname in the cluster, since that must be
-unique, and without `--mac`, every host gets this same hostname.
+* `--handoff-hostname NAME` sets the hostname of the host. With `--mac`, it's
+also its name, instead of `mgmt0`. The child always uses its name as its
+hostname in the cluster, since that must be unique, and without `--mac`, every
+host gets this same hostname.
 
 ### Writing the module
 
@@ -278,10 +282,15 @@ A machine is installed the next time that it boots from the network, once for
 each `install` token that it has. To install it again, set a new one, eg: the
 date, or the time. A token can only have letters, digits, and `. _ : + -`. A
 machine without a token is only listed. On our own network, it needs an `ip`
-too, and a legacy bios machine needs `"bios": true`. You can also add a mac to
-the `ignored` list, which isn't listed as asking to boot.
+in IPv4 CIDR notation, such as `192.168.42.10/24`. A legacy bios machine needs
+`"bios": true`. Debian 12 over proxy DHCP needs iPXE on a UEFI machine. Use
+`--ipxe` with the CLI or `ipxe => true` in the inventory class config. You can
+also add a mac to the `ignored` list, which isn't listed as asking to boot.
 
-Include it along with the `base:handoff` class, so that each machine gets the
+The `mgmt provisioner` tool always includes it, and with `--handoff-remote`, its
+machines get the remote handoff too. So with `--proxy`, and without `--mac`,
+it only installs the machines that you put in the inventory. In your own code,
+include it along with the `base:handoff` class, so that each machine gets the
 remote handoff once it's installed:
 
 ```mcl

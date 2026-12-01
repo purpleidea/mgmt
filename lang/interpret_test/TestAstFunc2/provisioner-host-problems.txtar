@@ -1,0 +1,34 @@
+-- main.mcl --
+import "embedded/provisioner"
+import "fmt"
+import "golang/strings" as strings
+
+$hosts map{str: struct{ip str; sshkey str; hostkey str; source str; token str; name str; handoff str}} = {}
+$ipxe_sources = {"x86_64" => "https://boot.example/uefi.efi"}
+$cases = {
+	"ipv4" => "192.0.2.5/24",
+	"ipv6" => "2001:db8::5/64",
+	"malformed" => "192.0.2.5/99",
+	"whitespace" => " 192.0.2.5/24",
+}
+forkv $name, $ip in $cases {
+	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", $ip, "fedora44-x86_64", false, false, false, "", "", "install", $hosts, "192.0.2.0/24", $ipxe_sources)
+	test [fmt.printf("%s (%s)", $name, strings.join($problems, ", "))] {}
+}
+$bookworm = {
+	"bookworm-with-ipxe" => struct{uid => "debian12-x86_64", ipxe => true},
+	"bookworm-without-ipxe" => struct{uid => "debian12-x86_64", ipxe => false},
+	"bookworm-without-image" => struct{uid => "debian12-aarch64", ipxe => true},
+}
+forkv $name, $boot in $bookworm {
+	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", "", $boot->uid, false, true, $boot->ipxe, "", "", "install", $hosts, "", $ipxe_sources)
+	test [fmt.printf("%s (%s)", $name, strings.join($problems, ", "))] {}
+}
+-- OUTPUT --
+Vertex: test[bookworm-with-ipxe ()]
+Vertex: test[bookworm-without-image (iPXE isn't available for its architecture)]
+Vertex: test[bookworm-without-ipxe (Debian 12 needs iPXE with proxy DHCP)]
+Vertex: test[ipv4 ()]
+Vertex: test[ipv6 (its ip must be an IPv4 CIDR)]
+Vertex: test[malformed (its ip must be an IPv4 CIDR)]
+Vertex: test[whitespace (its ip must be an IPv4 CIDR)]

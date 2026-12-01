@@ -345,10 +345,8 @@ func TestAstFunc1(t *testing.T) {
 			fail := errStr != ""
 			expstr = strings.Trim(expstr, "\n")
 
-			logCache := "" // save for comparing logs in tests
-			logCacher := func(format string, v ...interface{}) {
-				logCache += fmt.Sprintf(format, v...) + "\n"
-			}
+			logCache := &testLogCache{} // save for comparing logs in tests
+			logCacher := logCache.Logf
 			expFilter := func(expstr string) string {
 				parts := strings.SplitN(expstr, "\n", 2)
 				if len(parts) == 1 {
@@ -437,7 +435,7 @@ func TestAstFunc1(t *testing.T) {
 			if err != nil {
 				// annotate parse errors with a source position
 				// byline and caret highlight (cached for matching)
-				logCache = "" // reset
+				logCache.Reset()
 				file := &interfaces.SourceFile{FS: output.FS, Path: output.Base + output.Metadata.Main}
 				err = interfaces.HighlightParseError(err, file, logCacher)
 			}
@@ -456,8 +454,8 @@ func TestAstFunc1(t *testing.T) {
 				}
 
 				// multiline caret matching from logf
-				if s := expFilter(expstr); s != "" && !strings.Contains(logCache, s) {
-					t.Errorf("test #%d: err:\n%s", index, logCache)
+				if s := expFilter(expstr); s != "" && !strings.Contains(logCache.String(), s) {
+					t.Errorf("test #%d: err:\n%s", index, logCache.String())
 					t.Errorf("test #%d: exp:\n%s", index, s)
 				}
 
@@ -997,10 +995,8 @@ func TestAstFunc2(t *testing.T) {
 			fail := errStr != ""
 			expstr = strings.Trim(expstr, "\n")
 
-			logCache := "" // save for comparing logs in tests
-			logCacher := func(format string, v ...interface{}) {
-				logCache += fmt.Sprintf(format, v...) + "\n"
-			}
+			logCache := &testLogCache{} // save for comparing logs in tests
+			logCacher := logCache.Logf
 			expFilter := func(expstr string) string {
 				parts := strings.SplitN(expstr, "\n", 2)
 				if len(parts) == 1 {
@@ -1135,7 +1131,7 @@ func TestAstFunc2(t *testing.T) {
 			if err != nil {
 				// annotate parse errors with a source position
 				// byline and caret highlight (cached for matching)
-				logCache = "" // reset
+				logCache.Reset()
 				file := &interfaces.SourceFile{FS: output.FS, Path: output.Base + output.Metadata.Main}
 				err = interfaces.HighlightParseError(err, file, logCacher)
 			}
@@ -1154,8 +1150,8 @@ func TestAstFunc2(t *testing.T) {
 				}
 
 				// multiline caret matching from logf
-				if s := expFilter(expstr); s != "" && !strings.Contains(logCache, s) {
-					t.Errorf("test #%d: err:\n%s", index, logCache)
+				if s := expFilter(expstr); s != "" && !strings.Contains(logCache.String(), s) {
+					t.Errorf("test #%d: err:\n%s", index, logCache.String())
 					t.Errorf("test #%d: exp:\n%s", index, s)
 				}
 
@@ -1181,7 +1177,7 @@ func TestAstFunc2(t *testing.T) {
 			}
 			importGraph.AddVertex(importVertex)
 
-			logCache = "" // reset
+			logCache.Reset()
 			data := &interfaces.Data{
 				// TODO: add missing fields here if/when needed
 				Fs:       output.FS, // formerly: fs
@@ -1263,8 +1259,8 @@ func TestAstFunc2(t *testing.T) {
 				}
 
 				// multiline error matching from logf
-				if s := expFilter(expstr); s != "" && !strings.Contains(logCache, s) {
-					t.Errorf("test #%d: err:\n%s", index, logCache)
+				if s := expFilter(expstr); s != "" && !strings.Contains(logCache.String(), s) {
+					t.Errorf("test #%d: err:\n%s", index, logCache.String())
 					t.Errorf("test #%d: exp:\n%s", index, s)
 				}
 
@@ -1301,7 +1297,7 @@ func TestAstFunc2(t *testing.T) {
 				}
 			}
 
-			logCache = "" // reset
+			logCache.Reset()
 			// apply type unification
 			xlogf := func(format string, v ...interface{}) {
 				logf("unification: "+format, v...)
@@ -1336,8 +1332,8 @@ func TestAstFunc2(t *testing.T) {
 				}
 
 				// multiline error matching from logf
-				if s := expFilter(expstr); s != "" && !strings.Contains(logCache, s) {
-					t.Errorf("test #%d: err:\n%s", index, logCache)
+				if s := expFilter(expstr); s != "" && !strings.Contains(logCache.String(), s) {
+					t.Errorf("test #%d: err:\n%s", index, logCache.String())
 					t.Errorf("test #%d: exp:\n%s", index, s)
 				}
 
@@ -1423,7 +1419,7 @@ func TestAstFunc2(t *testing.T) {
 				}
 			}
 
-			logCache = "" // reset
+			logCache.Reset()
 			// run the function engine once to get some real output
 			funcs := &dage.Engine{
 				Name:     "test",
@@ -1506,8 +1502,8 @@ func TestAstFunc2(t *testing.T) {
 					}
 
 					// multiline error matching from logf
-					if s := expFilter(expstr); s != "" && !strings.Contains(logCache, s) {
-						t.Errorf("test #%d: err:\n%s", index, logCache)
+					if s := expFilter(expstr); s != "" && !strings.Contains(logCache.String(), s) {
+						t.Errorf("test #%d: err:\n%s", index, logCache.String())
 						t.Errorf("test #%d: exp:\n%s", index, s)
 					}
 
@@ -2716,6 +2712,37 @@ func TestAstFunc3(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping all tests...")
 	}
+}
+
+// testLogCache keeps a copy of the logs of a test, so that it can check what
+// they say. A debug run of the function engine can log hundreds of thousands of
+// lines, so we build them up, instead of copying all of them for each new one.
+// The function engine can log from more than one goroutine at a time.
+type testLogCache struct {
+	mutex   sync.Mutex
+	builder strings.Builder
+}
+
+// Logf adds a line to the copy of the logs.
+func (obj *testLogCache) Logf(format string, v ...interface{}) {
+	obj.mutex.Lock()
+	defer obj.mutex.Unlock()
+	fmt.Fprintf(&obj.builder, format, v...)
+	obj.builder.WriteString("\n")
+}
+
+// Reset empties the copy of the logs.
+func (obj *testLogCache) Reset() {
+	obj.mutex.Lock()
+	defer obj.mutex.Unlock()
+	obj.builder.Reset()
+}
+
+// String returns the copy of the logs.
+func (obj *testLogCache) String() string {
+	obj.mutex.Lock()
+	defer obj.mutex.Unlock()
+	return obj.builder.String()
 }
 
 // overwriteTest is a hack to update existing tests if their expected output

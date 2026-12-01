@@ -295,10 +295,10 @@ A machine is installed the next time that it boots from the network, once for
 each `install` token that it has. To install it again, set a new one, eg: the
 date, or the time. A token can only have letters, digits, and `. _ : + -`. A
 machine without a token is only listed. On our own network, it needs an `ip`
-in IPv4 CIDR notation, such as `192.168.42.10/24`. A legacy bios machine needs
-`"bios": true`. Debian 12 over proxy DHCP needs iPXE on a UEFI machine. Use
-`--ipxe` with the CLI or `ipxe => true` in the inventory class config. You can
-also add a mac to the `ignored` list, which isn't listed as asking to boot.
+in IPv4 CIDR notation, such as `192.168.42.10/24`. Only UEFI machines can be
+installed. Debian 12 over proxy DHCP needs iPXE. Use `--ipxe` with the CLI or
+`ipxe => true` in the inventory class config. You can also add a mac to the
+`ignored` list, which isn't listed as asking to boot.
 
 The `mgmt provisioner` tool always includes it, and with `--handoff-remote`, its
 machines get the remote handoff too. So by default, without `--mac`, it only

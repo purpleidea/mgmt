@@ -92,7 +92,6 @@ if remote.is_child() {
 		flavour => provisioner.cli_flavour(),
 		mac => provisioner.cli_mac(),
 		ip => provisioner.cli_ip(),
-		bios => provisioner.cli_bios(), # false or absent means use uefi
 		proxy => provisioner.cli_proxy(),
 		network => provisioner.cli_proxy_range(), # only used by a proxy range
 		ipxe => provisioner.cli_ipxe(),

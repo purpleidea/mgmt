@@ -208,9 +208,6 @@ type localArgs struct {
 	// give to the host for it to be provisioned.
 	IP *string `arg:"--ip" help:"ip address with cidr of the host to provision" func:"cli_ip"` // eg: "192.168.42.114/24"
 
-	// Bios should be set true if you want to provision legacy machines.
-	Bios bool `arg:"--bios" help:"should we use bios or uefi" func:"cli_bios"`
-
 	// IPXE should be true if you want the host to boot through ipxe, which
 	// then loads everything else over http, which is much faster than tftp.
 	// This is needed for debian 12 with proxy dhcp. Stock ipxe isn't
@@ -547,9 +544,6 @@ func (obj *provisioner) Customize(a interface{}) (*cli.RunArgs, error) {
 		obj.localArgs.Mirror = util.DebianDownloadURL // a CDN, no need to resolve
 	}
 
-	if obj.localArgs.IPXE && obj.localArgs.Bios {
-		return nil, fmt.Errorf("--ipxe can't be used with --bios")
-	}
 	// The debian 12 grub doesn't look at our proxy dhcp offer, so it can't
 	// find its config, but it works with ipxe or with debian 13 and newer.
 	if obj.localArgs.Proxy && obj.localArgs.Distro == "debian" && obj.localArgs.Version == "12" && !obj.localArgs.IPXE {
@@ -827,11 +821,6 @@ func (obj *provisioner) checkProxy(existing bool) error {
 		if args.ProxyRange != "" || args.ProxyForce {
 			return fmt.Errorf("--proxy-range and --proxy-force can't be used with --mac")
 		}
-		// A bios host never asks us for its nbp once it has its lease,
-		// so we could never check its ip, and it would never boot.
-		if args.Bios && *args.IP != "" {
-			return fmt.Errorf("--ip can't be used for a --bios host with proxy dhcp")
-		}
 		obj.init.Logf("proxy: host %s", args.Mac.String())
 		return nil
 	}
@@ -841,9 +830,6 @@ func (obj *provisioner) checkProxy(existing bool) error {
 	if args.ProxyRange == "" && !args.ProxyForce {
 		obj.init.Logf("proxy: only the hosts in the inventory")
 		return nil
-	}
-	if args.Bios {
-		return fmt.Errorf("--bios hosts can't be provisioned with proxy dhcp without --mac")
 	}
 	if args.ProxyRange == "" {
 		obj.init.Logf("proxy: any uefi host on the network of %s (forced)", *args.Interface)

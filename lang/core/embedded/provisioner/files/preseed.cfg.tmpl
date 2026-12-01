@@ -16,7 +16,6 @@
 #
 # flavour: {{ .Flavour }}
 # part: {{ .Part }}
-# bios: {{ .Bios }}
 
 #
 #	system
@@ -60,9 +59,9 @@ d-i passwd/root-password-crypted password !*
 #
 # This installs our apt hook which lets the install use our cached metadata even
 # after it expires. Then it picks the first disk that isn't on usb, since we
-# want to ignore ipxe disks for example. On bios machines the bootloader also
-# goes on to that same disk. With luks, this also installs our partman hook,
-# which can encrypt without lvm. We do this here since the hook dirs now exist.
+# want to ignore ipxe disks for example. With luks, this also installs our
+# partman hook, which can encrypt without lvm. We do this here since the hook
+# dirs now exist.
 d-i partman/early_command string \
 	set -e; \
 	mkdir -p /usr/lib/post-base-installer.d; \
@@ -76,7 +75,6 @@ d-i partman/early_command string \
 	done; \
 	if [ -n "$disk" ]; then \
 		debconf-set partman-auto/disk "$disk"; \
-		debconf-set grub-installer/bootdev "$disk"; \
 	fi
 {{- if .Luks }}; \
 	dir=/lib/partman; \
@@ -85,22 +83,20 @@ d-i partman/early_command string \
 	chmod 0755 "$dir/display.d/20mgmt_crypto"
 {{- end }}
 
-# This is like the fedora autopart: an efi partition on uefi, a /boot, and then
-# the root filesystem with the rest of the disk. There is no lvm, and no swap
-# partition, since we use zram for swap like fedora does. Bios machines get an
-# msdos label like in fedora. With luks, the root partition is encrypted by our
-# partman hook. Fedora limits the root to 70GiB, but we use the whole disk.
-d-i partman-partitioning/choose_label select {{ if .Bios }}msdos{{ else }}gpt{{ end }}
-d-i partman-partitioning/default_label string {{ if .Bios }}msdos{{ else }}gpt{{ end }}
+# This is like the fedora autopart: an efi partition, a /boot, and then the root
+# filesystem with the rest of the disk. There is no lvm, and no swap partition,
+# since we use zram for swap like fedora does. With luks, the root partition is
+# encrypted by our partman hook. Fedora limits the root to 70GiB, but we use the
+# whole disk.
+d-i partman-partitioning/choose_label select gpt
+d-i partman-partitioning/default_label string gpt
 d-i partman-auto/method string regular
 d-i partman-auto/expert_recipe string \
 	mgmt :: \
-{{- if not .Bios }}
 		600 600 600 free \
 			$primary{ } \
 			method{ efi } format{ } \
 		. \
-{{- end }}
 		2048 2048 2048 ext4 \
 			$primary{ } $bootable{ } \
 			method{ format } format{ } \
@@ -174,7 +170,7 @@ tasksel tasksel/first multiselect standard, ssh-server
 # Workstation gets gnome-initial-setup so that a user is made on first boot.
 # Like fedora, we use zram for swap instead of a swap partition.
 #
-# We add dosfstools for uefi, since the installer only adds it some of the time.
+# We always add dosfstools, since the installer only adds it some of the time.
 # The installer uses its own dosfstools-udeb to format the efi partition, and
 # then partman-basicfilesystems (finish.d/aptinstall_basicfilesystems) adds the
 # real dosfstools package to the installed system, but only if it detected a fat
@@ -204,7 +200,7 @@ tasksel tasksel/first multiselect standard, ssh-server
 d-i pkgsel/include string openssh-server curl wget ca-certificates systemd-zram-generator
 {{- " firmware-linux-nonfree firmware-iwlwifi firmware-realtek" }}
 {{- if ne .Codename "bookworm" }} firmware-nvidia-graphics firmware-intel-graphics{{ end }}
-{{- if not .Bios }} dosfstools{{ end }}
+{{- " dosfstools" }}
 {{- if .Ntp_servers }} systemd-timesyncd{{ end }}
 {{- if eq .Flavour "Workstation" }} gnome-initial-setup{{ end }}
 {{- range $i, $x := .Packages }} {{ $x }}{{ end }}

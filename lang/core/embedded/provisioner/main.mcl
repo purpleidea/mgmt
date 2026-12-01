@@ -71,8 +71,8 @@ $inventory_key = "provisioner_inventory"
 # which has its type. It's in the signature, since decode_json_flexible doesn't
 # tell us its type, and in the string that it decodes with, which must be the
 # same.
-func decode_inventory($json str) struct{machines map{str: struct{mac str; uid str; flavour str; ip str; bios bool; luks bool; install str; roles []str}}; ignored []str} {
-	encoding.decode_json_flexible($json, "struct{machines map{str: struct{mac str; uid str; flavour str; ip str; bios bool; luks bool; install str; roles []str}}; ignored []str}")
+func decode_inventory($json str) struct{machines map{str: struct{mac str; uid str; flavour str; ip str; luks bool; install str; roles []str}}; ignored []str} {
+	encoding.decode_json_flexible($json, "struct{machines map{str: struct{mac str; uid str; flavour str; ip str; luks bool; install str; roles []str}}; ignored []str}")
 }
 
 # inventory_macs returns the canonical addresses owned by the inventory,
@@ -102,7 +102,6 @@ $no_machine = struct{
 	uid => "",
 	flavour => "",
 	ip => "",
-	bios => false,
 	luks => false,
 	install => "",
 	roles => $no_roles,
@@ -150,7 +149,7 @@ func is_ipv4_cidr($ip str) bool {
 # name must only be used by one host, so if the record of another host has this
 # name, such as an svc host, then we wait until it's gone, since two of them
 # would conflict.
-func host_problems($name, $mac, $ip, $uid, $bios, $proxy, $ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources) {
+func host_problems($name, $mac, $ip, $uid, $proxy, $ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources) {
 	iter.filter([
 		if len(iter.filter(map.keys($hosts), func($m) {
 			$m != $mac and ($hosts[$m] <|> $no_record)->name == $name
@@ -177,16 +176,6 @@ func host_problems($name, $mac, $ip, $uid, $bios, $proxy, $ipxe, $handoff, $sshk
 		},
 		if $ip != "" and not is_ipv4_cidr($ip) {
 			"its ip must be an IPv4 CIDR"
-		} else {
-			""
-		},
-		if $proxy and $bios and $ip != "" {
-			"a bios host can't have an ip with proxy dhcp"
-		} else {
-			""
-		},
-		if $ipxe and $bios {
-			"iPXE needs a UEFI host"
 		} else {
 			""
 		},
@@ -398,8 +387,6 @@ class base($config) {
 	$inst_repo_base = "http://${router_ip}:${http_port_str}/fedora/" # private lan online, no https!
 	$server_base = "http://${router_ip}:${http_port_str}/" # private lan online, no https!
 
-	$syslinux_root = "/usr/share/syslinux/"
-
 	# Fetch an iPXE ISO once and serve the cached copy from the provisioner.
 	# An explicit empty source disables it. The exported $ipxe_iso is then
 	# empty too.
@@ -449,12 +436,7 @@ class base($config) {
 	#
 	#	packages
 	#
-	# TODO: do we need "syslinux-nonlinux" ?
-	$pkgs_bios = ["syslinux"]
 	$pkgs_uefi = ["shim-x64", "grub2-efi-x64"]
-	pkg $pkgs_bios {
-		state => "installed",
-	}
 	#pkg $pkgs_uefi {
 	#	state => "installed",
 	#}
@@ -500,28 +482,8 @@ class base($config) {
 		#root => $root, # we're running in memory without needing a root!
 		#debug => true, # XXX: print out a `tree` representation in tmp prefix for the user
 
-		Depend => Pkg[$pkgs_bios], # hosted by tftp
 		#Depend => Pkg[$pkgs_uefi],
 	}
-
-	#
-	#	bios bootloader images
-	#
-
-	# XXX: should this also be part of repo too?
-	class tftp_root_file($f) {
-		#tftp:file "${f}" {	# without root slash
-		tftp:file "/${f}" { # with root slash
-			path => $syslinux_root + $f, # TODO: add autoedges
-
-			Depend => Pkg[$pkgs_bios],
-		}
-	}
-	include tftp_root_file("pxelinux.0")
-	include tftp_root_file("vesamenu.c32")
-	include tftp_root_file("ldlinux.c32")
-	include tftp_root_file("libcom32.c32")
-	include tftp_root_file("libutil.c32")
 
 	#
 	#	dhcp
@@ -1214,17 +1176,12 @@ class base:host($name, $config) {
 	#	"" + get_value("network") # XXX: implement some sort of lookup function
 	#}
 	#$ip = $config->ip <|> magic.pool($ns, [1,2,3,4], $name) # XXX: if $ns is "", then don't allocate. Otherwise get from list. Reuse based on $name hash.
-	$bios = $config->bios <|> false
-	# A bios client never asks us for its nbp once it has its lease, so we
-	# could never check its ip, and it would never get provisioned.
-	panic($host_proxy and $bios and $ip != "", "provisioner:host $ip must be empty for a bios host with $proxy")
 
 	# With ipxe, the firmware loads ipxe, which then loads its script from
 	# our http server, which loads everything else over http. We only have
 	# uefi ipxe executables, and only for the architectures that we have a
 	# source for. Stock ipxe isn't signed, so secure boot must be disabled.
 	$host_ipxe = $config->ipxe <|> false
-	panic($host_ipxe and $bios, "provisioner:host $ipxe can't be used with $bios")
 	panic($host_ipxe and ($ipxe_efi_sources[$arch] <|> "") == "", "provisioner:host $ipxe isn't available for ${arch}")
 	$ipxe_script = "${server_base}${ipxe_menu}" # the menu from our http server
 
@@ -1294,18 +1251,14 @@ class base:host($name, $config) {
 	#}
 	$provision = true
 
-	$nbp_path = if $bios {
-		"/pxelinux.0" # for bios clients
+	$nbp_path = if $host_ipxe {
+		"/" + ipxe_efi_filename($arch)
 	} else {
-		if $host_ipxe {
-			"/" + ipxe_efi_filename($arch) # for uefi clients with ipxe
+		if $is_debian {
+			# the debian shim loads its grub from the same dir
+			"/uefi/${repouid}/shimx64.efi"
 		} else {
-			if $is_debian {
-				# the debian shim loads its grub from the same dir
-				"/uefi/${repouid}/shimx64.efi" # for uefi clients
-			} else {
-				"/uefi/shim.efi" # for uefi clients
-			}
+			"/uefi/shim.efi"
 		}
 	}
 	$nbp = "tftp://${router_ip}${nbp_path}"
@@ -1378,13 +1331,6 @@ class base:host($name, $config) {
 		$mac
 	}
 	$old_mac = net.oldmacfmt($safe_mac)
-	# no idea why these need a 01- prefix
-	$bios_menu = if $mac == "" {
-		"/pxelinux.cfg/default"
-	} else {
-		# /pxelinux.cfg/01-00-11-22-33-44-55-66
-		"/pxelinux.cfg/01-${old_mac}"
-	}
 	$uefi_menu = if $is_debian {
 		# The shared debian grub.cfg picks one of these by mac address.
 		if $mac == "" {
@@ -1401,6 +1347,7 @@ class base:host($name, $config) {
 		if $mac == "" {
 			"/EFI/fedora/grub.cfg"
 		} else {
+			# no idea why this needs a 01- prefix
 			# /EFI/fedora/grub.cfg-01-00-11-22-33-44-55-66
 			"/EFI/fedora/grub.cfg-01-${old_mac}"
 		}
@@ -1412,18 +1359,12 @@ class base:host($name, $config) {
 		"${safe_mac}.ipxe"
 	}
 
-	if $bios {
-		tftp:file "${bios_menu}" { # for bios
-			data => golang.template(deploy.readfile("/files/${distro}-bios-menu.tmpl"), $menu_template),
-		}
-	} else {
-		tftp:file "${uefi_menu}" { # for uefi
-			# XXX: linuxefi & initrdefi VS. kernel & append ?
-			data => golang.template(deploy.readfile("/files/${distro}-uefi-menu.tmpl"), $menu_template),
+	tftp:file "${uefi_menu}" {
+		# XXX: linuxefi & initrdefi VS. kernel & append ?
+		data => golang.template(deploy.readfile("/files/${distro}-uefi-menu.tmpl"), $menu_template),
 
-			#Depend => Pkg[$pkgs_uefi],
-			#Depend => Exec["uefi-extract"],
-		}
+		#Depend => Pkg[$pkgs_uefi],
+		#Depend => Exec["uefi-extract"],
 	}
 
 	# https://<ip>:4280/${mac}.ipxe # works for ipxe scripts!
@@ -1618,7 +1559,6 @@ class base:host($name, $config) {
 		timezone => $install_timezone,
 		ntp_servers => $install_ntp_servers,
 		password => $password, # salted
-		bios => $bios,
 		part => $part,
 		luks => $luks, # set empty password
 		flavour => $flavour,
@@ -1669,7 +1609,6 @@ class base:host($name, $config) {
 		timezone => $install_timezone,
 		ntp_servers => $install_ntp_servers,
 		password => $password, # salted
-		bios => $bios,
 		part => $part,
 		luks => $luks, # set empty password
 		flavour => $flavour,
@@ -1774,12 +1713,9 @@ class base:range($name, $config) {
 	# This needs the master switch in the base class to be on as well. With
 	# proxy dhcp any uefi host that the other dhcp server gives an ip in our
 	# network gets provisioned. Unless you specify a smaller network for the
-	# range here, that's the whole existing network that we're on! A legacy
-	# bios client never asks us for its nbp once it has its lease, so we can
-	# never check its ip, and it would never get provisioned.
+	# range here, that's the whole existing network that we're on!
 	$range_proxy = $config->proxy <|> false
 	panic($range_proxy and not $proxy, "provisioner:range $proxy is not enabled in the base")
-	panic($range_proxy and ($config->bios <|> false), "provisioner:range $bios can't be used with $proxy")
 	$range_network_config = $config->network <|> ""
 	$range_network = if $range_proxy {
 		if $range_network_config == "" {
@@ -1947,13 +1883,12 @@ class base:request($name, $config, $extra) {
 	$handoff str = $config->handoff <|> ""
 	$sshkey str = $config->sshkey <|> ""
 	$token str = $config->token <|> ""
-	$bios bool = $config->bios <|> false
 	$host_proxy bool = $config->proxy <|> false
 	$host_ipxe bool = $config->ipxe <|> false
 
 	$record = $hosts[$mac] <|> $no_record
 	$recorded = $mac in map.keys($hosts) # it has reported to us
-	$problems = list.concat(host_problems($name, $mac, $ip, $uid, $bios, $host_proxy, $host_ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $extra) # export this value to parent scope
+	$problems = list.concat(host_problems($name, $mac, $ip, $uid, $host_proxy, $host_ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $extra) # export this value to parent scope
 
 	# Once it's installed, it has a record from this install, which has our
 	# token, and which is either new, or it already has our name since we
@@ -2135,8 +2070,6 @@ class base:inventory($config) {
 			$uid str = $m->uid
 			$flavour str = $m->flavour
 			$ip str = $m->ip
-			$bios bool = $m->bios
-			$host_ipxe = $ipxe and not $bios # only UEFI has an iPXE image
 			$luks bool = $m->luks
 			$token str = $m->install
 
@@ -2175,8 +2108,7 @@ class base:inventory($config) {
 				mac => $mac,
 				ip => $ip, # only needed on our own network
 				proxy => $proxy, # it must match the base
-				bios => $bios,
-				ipxe => $host_ipxe,
+				ipxe => $ipxe,
 				password => $password, # openssl passwd -6
 				sshkey => $sshkey, # root ssh pub key to add
 				luks => $luks,
@@ -2185,7 +2117,7 @@ class base:inventory($config) {
 				token => $token,
 			}, $problems)
 
-			include status($name, $mac, $token, list.concat(host_problems($name, $mac, $ip, $uid, $bios, $proxy, $host_ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $problems), $children, $run)
+			include status($name, $mac, $token, list.concat(host_problems($name, $mac, $ip, $uid, $proxy, $ipxe, $handoff, $sshkey, $token, $hosts, $network, $ipxe_efi_sources), $problems), $children, $run)
 		}
 	}
 
@@ -2355,7 +2287,6 @@ class base:runner($config) {
 			mac => $mac,
 			ip => $ip, # only needed on our own network
 			proxy => $proxy, # it must match the base
-			#bios => false, # false or absent means use uefi
 			#password => "", # openssl passwd -6
 			sshkey => "${sshkey}", # root ssh pub key to add
 			#part => $st->part,

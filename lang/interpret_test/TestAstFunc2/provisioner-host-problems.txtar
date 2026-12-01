@@ -12,7 +12,7 @@ $cases = {
 	"whitespace" => " 192.0.2.5/24",
 }
 forkv $name, $ip in $cases {
-	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", $ip, "fedora44-x86_64", false, false, false, "", "", "install", $hosts, "192.0.2.0/24", $ipxe_sources)
+	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", $ip, "fedora44-x86_64", false, false, "", "", "install", $hosts, "192.0.2.0/24", $ipxe_sources)
 	test [fmt.printf("%s (%s)", $name, strings.join($problems, ", "))] {}
 }
 $bookworm = {
@@ -21,7 +21,7 @@ $bookworm = {
 	"bookworm-without-image" => struct{uid => "debian12-aarch64", ipxe => true},
 }
 forkv $name, $boot in $bookworm {
-	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", "", $boot->uid, false, true, $boot->ipxe, "", "", "install", $hosts, "", $ipxe_sources)
+	$problems = provisioner.host_problems($name, "52:54:00:aa:bb:01", "", $boot->uid, true, $boot->ipxe, "", "", "install", $hosts, "", $ipxe_sources)
 	test [fmt.printf("%s (%s)", $name, strings.join($problems, ", "))] {}
 }
 -- OUTPUT --

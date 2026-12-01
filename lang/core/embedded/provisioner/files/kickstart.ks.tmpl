@@ -12,7 +12,6 @@
 #
 # flavour: {{ .Flavour }}
 # part: {{ .Part }}
-# bios: {{ .Bios }}
 
 #
 #	system
@@ -98,7 +97,7 @@ fi
 
 # XXX: We use --passphrase="password" as a temp password since "" doesn't work!
 zerombr
-clearpart --all --initlabel --disklabel={{ if .Bios }}msdos{{ else }}gpt{{ end }}
+clearpart --all --initlabel --disklabel=gpt
 {{ if eq .Part "btrfs" -}}
 autopart --type=btrfs --noswap --nohome{{ if .Luks }} --encrypted --passphrase="password"{{ end }}
 {{- else if eq .Part "plain" -}}

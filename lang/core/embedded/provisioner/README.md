@@ -262,3 +262,91 @@ the ssh key of the host from, which it exports, so that the server lets it in.
 **Note:** if you ask for a host while it still has a record from the last time,
 such as an `svc` host, or one whose handoff is still running, then the runner
 uses that record, instead of installing that host again.
+
+## The inventory
+
+The `base:inventory` class installs the machines in the inventory, which is the
+`provisioner_inventory` key in etcd. That's what someone asked for, eg: with
+`etcdctl`, or with the webui, and it can only be changed by them. Each machine
+is under its name, which is also its hostname, so it's unique:
+
+```bash
+etcdctl put /_mgmt/strings/provisioner_inventory '{"machines": {"web1": {"mac": "52:54:00:aa:bb:03", "uid": "fedora44-x86_64", "flavour": "Server", "luks": true, "install": "2026-12-01", "roles": ["web"]}}}'
+```
+
+A machine is installed the next time that it boots from the network, once for
+each `install` token that it has. To install it again, set a new one, eg: the
+date, or the time. A token can only have letters, digits, and `. _ : + -`. A
+machine without a token is only listed. On our own network, it needs an `ip`
+too, and a legacy bios machine needs `"bios": true`. You can also add a mac to
+the `ignored` list, which isn't listed as asking to boot.
+
+Include it along with the `base:handoff` class, so that each machine gets the
+remote handoff once it's installed:
+
+```mcl
+include base.inventory(struct{
+	sshkey => os.readfile("/root/.ssh/id_ed25519.pub"),
+	handoff => "remote",
+	run => $run, # a new token each time that you start
+})
+include base.handoff(struct{})
+```
+
+It keeps some other keys up to date, which you can read with `etcdctl`:
+
+* `provisioner_status` has the state of each machine, and what's wrong with it,
+if anything, eg: `etcdctl get --print-value-only
+/_mgmt/strings/provisioner_status | jq .machines.web1`. It also has the macs of
+the machines that asked to boot from the network, which we didn't answer, and
+which aren't in the inventory, as `new`.
+* `provisioner_seen` has every machine that asked our dhcp server to boot from
+the network, by its mac, with when we first and last saw it, its arch, whether
+we answered it, and its ip, if we know it. The `dhcp.seen` function in the
+`res/dhcp` module has the same.
+* `provisioner_installs` has a latch for each machine, so that it's only
+installed once for each token.
+
+The state of a machine is one of these:
+
+* `ready`: it's in the inventory, but it hasn't been asked to install.
+* `waiting`: it's been asked to install, but it hasn't booted from the network
+since then, so power it on, or reboot it.
+* `installing`: it has booted from the network since then.
+* `installed`: it's installed, and it has reported to us.
+* `managed`: its child is running our code on it, in this run.
+* `done`: its code used `remote:done`, so we've let it go.
+* `problem`: there's something wrong with it, which says what.
+
+Once a machine is removed from the inventory, so is its record, which stops its
+handoff, but nothing on that machine is touched.
+
+### Roles
+
+Each machine in the inventory has a list of roles, which mean whatever your code
+says that they mean. The `provisioner.roles` function returns them, so your host
+class can decide what runs on each machine. Its child reads the inventory over
+its tunnel, so when its roles change, so does what runs there, right away. Your
+code should also include the `child` class, so that we know that it's running:
+
+```mcl
+if remote.is_child() {
+	include handoff.host(remote.name())
+	include provisioner.child(remote.name())
+}
+```
+
+```mcl
+import "embedded/provisioner"
+
+class host($name) {
+	if "web" in provisioner.roles($name) {
+		pkg "nginx" {
+			state => "installed",
+		}
+	}
+}
+```
+
+A role which is removed stops managing its resources, but it doesn't undo them,
+unless they use `Meta:reverse`.

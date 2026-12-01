@@ -351,6 +351,74 @@ func TestHTTPServerSPAHost(t *testing.T) {
 	}
 }
 
+// TestHTTPServerSPARedirect checks that our path without its slash redirects to
+// it with the slash, and that a longer path that starts with it isn't ours.
+func TestHTTPServerSPARedirect(t *testing.T) {
+	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{
+		Root: t.TempDir() + "/",
+	})
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse // don't follow it
+		},
+	}
+
+	tests := []struct {
+		path     string
+		code     int
+		location string
+	}{
+		{"/app", http.StatusMovedPermanently, "/app/"},
+		{"/app?x=1&y=2", http.StatusMovedPermanently, "/app/?x=1&y=2"},
+		{"/apple", http.StatusNotFound, ""},
+	}
+	for _, tc := range tests {
+		resp, err := client.Get("http://" + ts.addr + tc.path)
+		if err != nil {
+			t.Fatalf("func Get: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.code {
+			t.Errorf("%s got: %d", tc.path, resp.StatusCode)
+		}
+		if location := resp.Header.Get("Location"); location != tc.location {
+			t.Errorf("%s redirected to: %q", tc.path, location)
+		}
+	}
+}
+
+func TestHTTPServerSPARedirectPath(t *testing.T) {
+	root := t.TempDir() + "/"
+	spa := &HTTPServerSPARes{Path: "//app/", Root: root}
+	if err := spa.Validate(); err == nil {
+		t.Error("accepted a path with two leading slashes")
+	}
+
+	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{
+		Path: "/app?settings/",
+		Root: root,
+	})
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Get("http://" + ts.addr + "/app%3Fsettings?tab=general%20settings")
+	if err != nil {
+		t.Fatalf("func Get: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusMovedPermanently {
+		t.Errorf("unexpected status: %d", resp.StatusCode)
+	}
+	if location := resp.Header.Get("Location"); location != "/app%3Fsettings/?tab=general%20settings" {
+		t.Errorf("unexpected Location: %q", location)
+	}
+}
+
 // TestHTTPServerSPAStalledClient checks that an events client which stopped
 // reading doesn't delay a write, or another client, and that the drain cuts it
 // right away, instead of when its write deadline expires.

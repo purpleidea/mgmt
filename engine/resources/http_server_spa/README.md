@@ -66,6 +66,9 @@ then we serve that instead to a client which accepts gzip, unless it's older.
 Every file is served with `Cache-Control: no-cache`, so a rebuilt webui is
 loaded the next time.
 
+A request for the path without its slash, eg: `/myapp`, is redirected to
+`/myapp/`, since the relative urls of the webui only work under the slash.
+
 ## Stores
 
 Each store is a JSON document, which is always an object. Its handle is the same

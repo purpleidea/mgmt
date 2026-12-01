@@ -46,6 +46,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"regexp"
@@ -137,7 +138,8 @@ var _ HTTPServerGroupableRes = &HTTPServerSPARes{} // compile time check
 // we serve as is. A file can have a gzipped copy next to it, eg: main.wasm.gz
 // next to main.wasm, which we serve instead to a client that accepts it, unless
 // it's older. Every file is served with Cache-Control: no-cache, so a rebuilt
-// webui is loaded the next time.
+// webui is loaded the next time. A request for the path without its slash, eg:
+// /myapp, is redirected to /myapp/.
 //
 // Each store is a JSON document in a file, in etcd, or in the Local Value API,
 // the same as the json:edit resource uses. The mcl code reads a store with
@@ -271,6 +273,9 @@ func (obj *HTTPServerSPARes) Validate() error {
 	p := obj.getPath()
 	if !strings.HasPrefix(p, "/") {
 		return fmt.Errorf("the path must be absolute")
+	}
+	if strings.HasPrefix(p, "//") {
+		return fmt.Errorf("the path must start with a single slash")
 	}
 	if !strings.HasSuffix(p, "/") {
 		return fmt.Errorf("the path must end with a slash")
@@ -578,10 +583,14 @@ func (obj *HTTPServerSPARes) UnmarshalYAML(unmarshal func(interface{}) error) er
 // AcceptHTTP determines whether we will respond to this request. Return nil to
 // accept, or any error to pass.
 func (obj *HTTPServerSPARes) AcceptHTTP(req *http.Request) error {
-	if !strings.HasPrefix(req.URL.Path, obj.getPath()) {
-		return fmt.Errorf("unhandled path")
+	p := obj.getPath()
+	if strings.HasPrefix(req.URL.Path, p) {
+		return nil
 	}
-	return nil
+	if p != "/" && req.URL.Path == strings.TrimSuffix(p, "/") {
+		return nil // our path without its slash, which we redirect
+	}
+	return fmt.Errorf("unhandled path")
 }
 
 // ServeHTTP is the standard HTTP handler that will be used here.
@@ -590,7 +599,19 @@ func (obj *HTTPServerSPARes) ServeHTTP(w http.ResponseWriter, req *http.Request)
 		httpServerSPAWriteError(w, http.StatusForbidden, err, nil)
 		return
 	}
-	rel := strings.TrimPrefix(req.URL.Path, obj.getPath())
+	p := obj.getPath()
+	if !strings.HasPrefix(req.URL.Path, p) {
+		// This is our path without its slash, eg: /myapp, which we
+		// redirect to /myapp/, as golang's ServeMux does, since the
+		// relative urls of a page only work under the slash.
+		target := url.URL{
+			Path:     p,
+			RawQuery: req.URL.RawQuery,
+		}
+		http.Redirect(w, req, target.String(), http.StatusMovedPermanently)
+		return
+	}
+	rel := strings.TrimPrefix(req.URL.Path, p)
 	if rel == "api" || strings.HasPrefix(rel, "api/") {
 		obj.serveAPI(w, req, rel)
 		return

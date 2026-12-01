@@ -165,6 +165,7 @@ type Value struct {
 	mutex        *sync.Mutex
 	prefix       string
 	prefixExists bool // is it okay to use the prefix?
+	needsSync    bool // a visible change to the prefix has yet to be synced
 	values       map[string]interface{}
 	notify       map[chan struct{}]string // one chan (unique ptr) for each watch
 	skipread     map[string]struct{}
@@ -175,6 +176,7 @@ func (obj *Value) Init(init *ValueInit) {
 	obj.init = init
 	obj.mutex = &sync.Mutex{}
 	obj.prefix = fmt.Sprintf("%s/", path.Join(obj.init.Prefix, "value"))
+	obj.needsSync = false
 	obj.values = make(map[string]interface{})
 	obj.notify = make(map[chan struct{}]string)
 	obj.skipread = make(map[string]struct{})
@@ -236,7 +238,8 @@ func (obj *Value) get(ctx context.Context, prefix, key string) (interface{}, err
 
 // ValueSet sets a value to our in-memory, key-value store that is backed by
 // on-disk storage. If you provide a nil value, this is the equivalent of
-// removing or deleting the value.
+// removing or deleting the value. A directory sync error is returned after the
+// change becomes visible. A later set can retry the sync.
 func (obj *Value) ValueSet(ctx context.Context, key string, value interface{}) error {
 	if err := valueCheckKey(key); err != nil {
 		return err
@@ -270,13 +273,11 @@ func (obj *Value) set(ctx context.Context, prefix, key string, value interface{}
 	// a list or a map. What we couldn't decode is never the correct state,
 	// even if we're removing it.
 	if err == nil && reflect.DeepEqual(v, value) {
-		return nil // already in the correct state
+		return obj.syncPrefix(prefix) // retry any outstanding directory sync
 	}
 
-	// Write to state dir on disk first. If ctx cancels, we assume it's not
-	// written or it doesn't matter because we're cancelling, meaning we're
-	// shutting down, so our local cache can be invalidated anyways.
-
+	// Mutate the disk first. Once the change is visible, we must also
+	// publish it in memory, even if syncing the directory later fails.
 	if value == nil { // remove/delete
 		if err := valueRemove(ctx, prefix, key); err != nil {
 			return err
@@ -293,6 +294,7 @@ func (obj *Value) set(ctx context.Context, prefix, key string, value interface{}
 		obj.values[key] = value // store to in-memory map
 	}
 	obj.skipread[key] = struct{}{} // memory is correct, even if get failed
+	obj.needsSync = true
 
 	// We still notify on remove/delete!
 	for ch, k := range obj.notify { // send notifications to any watchers...
@@ -310,13 +312,27 @@ func (obj *Value) set(ctx context.Context, prefix, key string, value interface{}
 		}
 	}
 
+	return obj.syncPrefix(prefix)
+}
+
+// syncPrefix makes visible changes to the value directory durable. The caller
+// must hold the mutex.
+func (obj *Value) syncPrefix(prefix string) error {
+	if !obj.needsSync {
+		return nil
+	}
+	if err := syncDir(prefix); err != nil {
+		return err
+	}
+	obj.needsSync = false
 	return nil
 }
 
 // ValueEdit atomically edits a value in our in-memory, key-value store that is
 // backed by on-disk storage. The function gets the current value, or nil if it
 // doesn't exist, and returns the new one, or nil to remove it, the same as with
-// ValueSet. If it errors, then nothing is changed, and we return that error.
+// ValueSet. If the callback returns an error, nothing is changed, and we return
+// that error. Directory sync errors have the same semantics as in ValueSet.
 // This lets more than one writer share a key without losing each other's
 // writes. The function runs once, while we hold the lock for every key, so it
 // must be fast, and it must not call this API, which would deadlock. It must
@@ -491,7 +507,7 @@ func valueWrite(ctx context.Context, prefix, key string, value interface{}) erro
 	// can't leave a partial value behind, which we couldn't decode.
 	// TODO: Clean up any temporary file which a crash before the rename
 	// left behind.
-	return writeFileAtomic(ctx, p, nil, []byte(s)) // made with 0600
+	return replaceFileAtomic(ctx, p, nil, []byte(s)) // made with 0600
 }
 
 func valueRemove(ctx context.Context, prefix, key string) error {
@@ -508,8 +524,7 @@ func valueRemove(ctx context.Context, prefix, key string) error {
 	if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	// ignore not found errors
-	return syncDir(path.Dir(p)) // so that the remove survives a crash
+	return nil // ignore not found errors
 }
 
 // VarDirInit are the init values that the VarDir API needs to work correctly.

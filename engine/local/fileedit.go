@@ -171,8 +171,18 @@ type fileEditLock struct {
 }
 
 // writeFileAtomic replaces the file at this path with the data. If we have the
-// info of an existing file there, then we keep its mode and its owner.
-func writeFileAtomic(ctx context.Context, path string, info os.FileInfo, data []byte) (reterr error) {
+// info of an existing file there, then we keep its mode and its owner. It syncs
+// the directory after replacing the file.
+func writeFileAtomic(ctx context.Context, path string, info os.FileInfo, data []byte) error {
+	if err := replaceFileAtomic(ctx, path, info, data); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// replaceFileAtomic writes and syncs the data before renaming the file. The
+// caller is responsible for syncing the directory after the rename succeeds.
+func replaceFileAtomic(ctx context.Context, path string, info os.FileInfo, data []byte) (reterr error) {
 	file, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".") // made with 0600
 	if err != nil {
 		return errwrap.Wrapf(err, "could not create temporary file")
@@ -180,6 +190,9 @@ func writeFileAtomic(ctx context.Context, path string, info os.FileInfo, data []
 	tmp := file.Name()
 	closed := false
 	defer func() {
+		if tmp == "" { // renamed successfully
+			return
+		}
 		if !closed {
 			if err := file.Close(); err != nil && reterr == nil {
 				reterr = errwrap.Wrapf(err, "could not close temporary file")
@@ -218,7 +231,8 @@ func writeFileAtomic(ctx context.Context, path string, info os.FileInfo, data []
 		return errwrap.Wrapf(err, "could not replace file")
 	}
 
-	return syncDir(filepath.Dir(path))
+	tmp = ""
+	return nil
 }
 
 // syncDir syncs a directory, so that a change to its entries is durable.

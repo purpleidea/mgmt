@@ -33,12 +33,14 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -138,6 +140,77 @@ func TestValueRestart(t *testing.T) {
 		} else if v != val {
 			t.Fatalf("got: %#v, expected: %#v", v, val)
 		}
+	}
+}
+
+// TestValueDirSyncFailure checks that a visible mutation is published even when
+// opening the directory to sync it fails.
+func TestValueDirSyncFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can open a directory without read permission")
+	}
+	tests := []struct {
+		name string
+		want interface{}
+	}{
+		{"replace", "new"},
+		{"remove", nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				value := &Value{}
+				value.Init(&ValueInit{Prefix: t.TempDir(), Logf: t.Logf})
+				const key = "key"
+				if err := value.ValueSet(ctx, key, "old"); err != nil {
+					t.Fatal(err)
+				}
+				ch, err := value.ValueWatch(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				<-ch // startup event
+				// Search and write permit the mutation. Opening
+				// the directory for sync still requires read
+				// permission.
+				if err := os.Chmod(value.prefix, 0300); err != nil { //nolint:gosec // G302: allow writes and search on the test directory
+					t.Fatal(err)
+				}
+				defer os.Chmod(value.prefix, 0750) //nolint:gosec // G302: restore test directory access for cleanup
+				if err := value.ValueSet(ctx, key, tc.want); !errors.Is(err, os.ErrPermission) {
+					t.Fatalf("set returned %v, want a directory permission error", err)
+				}
+				if got, err := valueRead(ctx, value.prefix, key); err != nil || got != tc.want {
+					t.Fatalf("disk = %v, %v, want %v", got, err, tc.want)
+				}
+				if got, err := value.ValueGet(ctx, key); err != nil || got != tc.want {
+					t.Errorf("cache = %v, %v, want %v", got, err, tc.want)
+				}
+				synctest.Wait()
+				select {
+				case <-ch:
+				default:
+					t.Error("watch did not report the visible change")
+				}
+				if err := value.ValueSet(ctx, key, tc.want); !errors.Is(err, os.ErrPermission) {
+					t.Errorf("retry returned %v before directory access was restored", err)
+				}
+				if err := os.Chmod(value.prefix, 0750); err != nil { //nolint:gosec // G302: restore test directory access for the retry
+					t.Fatal(err)
+				}
+				if err := value.ValueSet(ctx, key, tc.want); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				select {
+				case <-ch:
+					t.Error("sync retry reported another change")
+				default:
+				}
+			})
+		})
 	}
 }
 

@@ -33,14 +33,18 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/netip"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/purpleidea/mgmt/engine"
+	"github.com/purpleidea/mgmt/engine/local"
+	"github.com/purpleidea/mgmt/engine/resources/dhcp"
 
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/iana"
@@ -735,6 +739,129 @@ func TestDHCPIPXE(t *testing.T) {
 	} {
 		if err := validateDHCPv4IPXE(x.ipxe); (err == nil) != x.ok {
 			t.Fatalf("ipxe url %q validated as %v: %v", x.ipxe, err == nil, err)
+		}
+	}
+}
+
+// testPacketConn is a net.PacketConn that only takes writes.
+type testPacketConn struct {
+	net.PacketConn // panics if anything else is used
+}
+
+func (obj *testPacketConn) WriteTo(b []byte, addr net.Addr) (int, error) {
+	return len(b), nil
+}
+
+// TestDHCPSeen checks that the handlers remember each pxe client, and whether
+// they answered it.
+func TestDHCPSeen(t *testing.T) {
+	init := &engine.Init{
+		Event: func(ctx context.Context) error { return nil },
+		Logf: func(format string, v ...interface{}) {
+			t.Logf("dhcp: "+format, v...)
+		},
+		Local: (&local.API{
+			Prefix: t.TempDir(),
+			Logf:   func(format string, v ...interface{}) { t.Logf("local: "+format, v...) },
+		}).Init(),
+	}
+
+	serverID := "192.0.2.1"
+	server := &DHCPServerRes{
+		ServerID: &serverID,
+		NBP:      "tftp://192.0.2.1/uefi/shim.efi",
+	}
+	server.SetName("server")
+	host := &DHCPHostRes{Mac: "de:ad:be:ef:00:01", IP: "198.51.100.42/24", Proxy: true}
+	bios := &DHCPHostRes{Mac: "de:ad:be:ef:00:02", Proxy: true}
+	full := &DHCPHostRes{Mac: "de:ad:be:ef:00:03", IP: "192.0.2.3/24"}
+	unknown := "de:ad:be:ef:00:04"
+	group := []engine.GroupableRes{host, bios, full}
+	for i, res := range group {
+		res.SetName(fmt.Sprintf("res%d", i))
+		res.SetParent(server)
+	}
+	server.SetGroup(group)
+	if err := server.Init(init); err != nil {
+		t.Fatalf("func Init: %v", err)
+	}
+
+	seen := dhcp.NewRecorder(init, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		seen.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	packet := func(mac string, mt dhcpv4.MessageType, class string, arch iana.Arch) *dhcpv4.DHCPv4 {
+		hw, err := net.ParseMAC(mac)
+		if err != nil {
+			t.Fatalf("func ParseMAC: %v", err)
+		}
+		req, err := dhcpv4.NewDiscovery(hw,
+			dhcpv4.WithOption(dhcpv4.OptClassIdentifier(class)),
+			dhcpv4.WithOption(dhcpv4.OptClientArch(arch)),
+			dhcpv4.WithRequestedOptions(dhcpv4.OptionBootfileName),
+		)
+		if err != nil {
+			t.Fatalf("func NewDiscovery: %v", err)
+		}
+		req.UpdateOption(dhcpv4.OptMessageType(mt))
+		return req
+	}
+	uefi := "PXEClient:Arch:00007:UNDI:003016"
+	legacy := "PXEClient:Arch:00000:UNDI:002001"
+	conn := &testPacketConn{}
+	peer := &net.UDPAddr{IP: net.IPv4bcast, Port: dhcpv4.ClientPort}
+
+	handler := server.handler4(seen)
+	handler(conn, peer, packet(full.Mac, dhcpv4.MessageTypeDiscover, uefi, iana.EFI_X86_64))
+	handler(conn, peer, packet(host.Mac, dhcpv4.MessageTypeDiscover, uefi, iana.EFI_ARM64))
+	handler(conn, peer, packet(bios.Mac, dhcpv4.MessageTypeDiscover, legacy, iana.INTEL_X86PC))
+	handler(conn, peer, packet(unknown, dhcpv4.MessageTypeDiscover, uefi, iana.EFI_X86_64))
+	handler(conn, peer, packet("de:ad:be:ef:00:05", dhcpv4.MessageTypeDiscover, "not pxe", iana.EFI_X86_64))
+
+	// Once it has its lease, the proxy host asks us for its nbp.
+	boot := packet(host.Mac, dhcpv4.MessageTypeRequest, uefi, iana.EFI_ARM64)
+	boot.ClientIPAddr = net.ParseIP("198.51.100.42")
+	server.proxyHandler4(seen)(conn, &net.UDPAddr{IP: boot.ClientIPAddr, Port: dhcpv4.ClientPort}, boot)
+
+	exp := map[string]dhcp.Seen{
+		full.Mac: {Arch: "x86_64", Answered: true, IP: "192.0.2.3"},
+		host.Mac: {Arch: "aarch64", Answered: true, IP: "198.51.100.42"},
+		bios.Mac: {Arch: "x86_64", BIOS: true, Answered: true},
+		unknown:  {Arch: "x86_64"},
+	}
+	timeout := time.After(10 * time.Second)
+	for {
+		got := make(map[string]dhcp.Seen)
+		value, err := init.Local.ValueGet(ctx, dhcp.SeenKey)
+		if err != nil {
+			t.Fatalf("func ValueGet: %v", err)
+		}
+		if s, ok := value.(string); ok {
+			doc := make(map[string]*dhcp.Seen)
+			if err := json.Unmarshal([]byte(s), &doc); err != nil {
+				t.Fatalf("func Unmarshal: %v", err)
+			}
+			for mac, x := range doc {
+				y := *x // copy
+				y.First, y.Last = 0, 0
+				got[mac] = y
+			}
+		}
+		if reflect.DeepEqual(got, exp) {
+			return
+		}
+		select {
+		case <-time.After(10 * time.Millisecond):
+		case <-timeout:
+			t.Fatalf("got: %+v", got)
 		}
 	}
 }

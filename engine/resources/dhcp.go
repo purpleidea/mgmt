@@ -34,6 +34,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"net/url"
@@ -44,6 +45,7 @@ import (
 	"time"
 
 	"github.com/purpleidea/mgmt/engine"
+	"github.com/purpleidea/mgmt/engine/resources/dhcp"
 	"github.com/purpleidea/mgmt/engine/traits"
 	"github.com/purpleidea/mgmt/util"
 	"github.com/purpleidea/mgmt/util/errwrap"
@@ -96,6 +98,13 @@ const (
 // this mode we also listen on the "pxe boot server" port of 4011 on the same
 // address, which is where these clients ask for it once they have a lease. A
 // mix of proxy and regular hosts and ranges can be served at the same time.
+//
+// It remembers each pxe client that asks it to network boot, whether it answers
+// it or not, in a Local value, which a local:///dhcp-seen JSONStore reads. It's
+// by mac address, with when we first and last saw it, what it boots, whether we
+// answered it, and its ip, if we know it. It's bounded, since anyone on the
+// network can send us any mac, and we forget a client once we haven't seen it
+// for SeenTTL seconds.
 //
 // This server is not meant as a featureful replacement for the venerable dhcpd,
 // but rather as a simple, dynamic, integrated alternative for bootstrapping new
@@ -168,6 +177,11 @@ type DHCPServerRes struct {
 	// would otherwise load itself forever. This value is used as the
 	// default for all dhcp:host and dhcp:range resources.
 	IPXE string `lang:"ipxe" yaml:"ipxe"`
+
+	// SeenTTL is how many seconds we remember a pxe client for after we
+	// last saw it. If it's unspecified, then it's a day, and if it's zero,
+	// then we never forget one, unless there are too many.
+	SeenTTL *uint64 `lang:"seen_ttl" yaml:"seen_ttl"`
 
 	// These private fields are ordered in the handler order, the above
 	// public fields are ordered in the human logical order.
@@ -684,7 +698,18 @@ func (obj *DHCPServerRes) Watch(ctx context.Context) error {
 		}
 	}()
 
-	server, conn, err := obj.listen4(obj.getAddress(), obj.handler4(), newLogger)
+	// The handlers note the pxe clients that they see, and the recorder
+	// stores them once we're serving. Its Run has its own cancel, which
+	// runs before the wait, since we can return with an error before our
+	// ctx is done.
+	var seen *dhcp.Recorder // nil records nothing
+	if obj.init.Local != nil {
+		seen = dhcp.NewRecorder(obj.init, obj.seenTTL())
+	}
+	seenCtx, seenCancel := context.WithCancel(ctx)
+	defer seenCancel()
+
+	server, conn, err := obj.listen4(obj.getAddress(), obj.handler4(seen), newLogger)
 	if err != nil {
 		return err
 	}
@@ -697,7 +722,7 @@ func (obj *DHCPServerRes) Watch(ctx context.Context) error {
 			return errwrap.Wrapf(err, "the Address is in an invalid format")
 		}
 		address := net.JoinHostPort(host, dhcpProxyPort)
-		server, conn, err := obj.listen4(address, obj.proxyHandler4(), newLogger)
+		server, conn, err := obj.listen4(address, obj.proxyHandler4(seen), newLogger)
 		if err != nil {
 			return err
 		}
@@ -721,6 +746,14 @@ func (obj *DHCPServerRes) Watch(ctx context.Context) error {
 	}
 	//defer obj.mutex.RLock()
 	//obj.mutex.RUnlock() // it's safe to let CheckApply proceed
+
+	if seen != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			seen.Run(seenCtx)
+		}()
+	}
 
 	for _, server := range servers {
 		wg.Add(1)
@@ -893,6 +926,13 @@ func (obj *DHCPServerRes) Cmp(r engine.Res) error {
 		return fmt.Errorf("the IPXE field differs")
 	}
 
+	if (obj.SeenTTL == nil) != (res.SeenTTL == nil) { // xor
+		return fmt.Errorf("the SeenTTL differs")
+	}
+	if obj.SeenTTL != nil && res.SeenTTL != nil && *obj.SeenTTL != *res.SeenTTL {
+		return fmt.Errorf("the contents of SeenTTL differ")
+	}
+
 	return nil
 }
 
@@ -917,6 +957,11 @@ func (obj *DHCPServerRes) Copy() engine.CopyableRes {
 	for _, x := range obj.Routers {
 		routers = append(routers, x)
 	}
+	var seenTTL *uint64
+	if obj.SeenTTL != nil {
+		x := *obj.SeenTTL // copy
+		seenTTL = &x
+	}
 	return &DHCPServerRes{
 		Address:   obj.Address,
 		Interface: obj.Interface,
@@ -926,7 +971,21 @@ func (obj *DHCPServerRes) Copy() engine.CopyableRes {
 		Routers:   routers,
 		NBP:       obj.NBP,
 		IPXE:      obj.IPXE,
+		SeenTTL:   seenTTL,
 	}
+}
+
+// seenTTL returns how long we remember a pxe client for after we last saw it,
+// which is zero if we never forget one.
+func (obj *DHCPServerRes) seenTTL() time.Duration {
+	ttl := uint64(dhcp.DefaultSeenTTL)
+	if obj.SeenTTL != nil {
+		ttl = *obj.SeenTTL
+	}
+	if ttl > math.MaxInt64/uint64(time.Second) {
+		return 0 // it's so long that it's never
+	}
+	return time.Duration(ttl) * time.Second
 }
 
 // UnmarshalYAML is the custom unmarshal handler for this struct. It is
@@ -1076,7 +1135,7 @@ func (obj *DHCPServerRes) routerHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.DHCP
 }
 
 // handler4 handles all the incoming requests from IPv4 clients.
-func (obj *DHCPServerRes) handler4() func(net.PacketConn, net.Addr, *dhcpv4.DHCPv4) {
+func (obj *DHCPServerRes) handler4(seen *dhcp.Recorder) func(net.PacketConn, net.Addr, *dhcpv4.DHCPv4) {
 
 	// NOTE: this is similar to MainHandler4 in coredhcp. Keep it in sync...
 	return func(conn net.PacketConn, peer net.Addr, req *dhcpv4.DHCPv4) {
@@ -1214,6 +1273,9 @@ func (obj *DHCPServerRes) handler4() func(net.PacketConn, net.Addr, *dhcpv4.DHCP
 			if stop {
 				break
 			}
+		}
+		if req.MessageType() == dhcpv4.MessageTypeDiscover && isPXEClient4(req) {
+			seen.Note(dhcpSeenDiscover4(req, resp, stop))
 		}
 		if !stop { // no host or range claimed this client
 			if obj.init.Debug {
@@ -1424,7 +1486,7 @@ func (obj *DHCPServerRes) proxyOfferHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.
 // proxyHandler4 handles the pxe boot requests that the clients we serve in
 // proxy mode send to us once they have their lease. We now know their ip, so
 // this is where we decide which network boot program they get, if any.
-func (obj *DHCPServerRes) proxyHandler4() func(net.PacketConn, net.Addr, *dhcpv4.DHCPv4) {
+func (obj *DHCPServerRes) proxyHandler4(seen *dhcp.Recorder) func(net.PacketConn, net.Addr, *dhcpv4.DHCPv4) {
 	return func(conn net.PacketConn, peer net.Addr, req *dhcpv4.DHCPv4) {
 		mac := req.ClientHWAddr.String()
 		if obj.init.Debug {
@@ -1458,6 +1520,7 @@ func (obj *DHCPServerRes) proxyHandler4() func(net.PacketConn, net.Addr, *dhcpv4
 			return
 		}
 		if nbp == nil {
+			seen.Note(dhcpSeenBoot4(req, addr, false))
 			obj.init.Logf("no nbp for MAC %s with ip %s", mac, addr)
 			return
 		}
@@ -1479,7 +1542,9 @@ func (obj *DHCPServerRes) proxyHandler4() func(net.PacketConn, net.Addr, *dhcpv4
 		if obj.init.Debug {
 			obj.init.Logf("sending a pxe boot reply: %s", util.EscapeLog(resp.Summary()))
 		}
-		if _, err := conn.WriteTo(resp.ToBytes(), peer); err != nil {
+		_, err = conn.WriteTo(resp.ToBytes(), peer)
+		seen.Note(dhcpSeenBoot4(req, addr, err == nil))
+		if err != nil {
 			obj.init.Logf("proxyHandler4: conn.Write to %v failed: %v", peer, err)
 		}
 	}
@@ -2902,6 +2967,65 @@ func isIPXE4(req *dhcpv4.DHCPv4) bool {
 		}
 	}
 	return false
+}
+
+// dhcpSeenDiscover4 returns the note for a DISCOVER from a pxe client, with the
+// response that our handlers made for it, if any. A proxy offer to a uefi
+// client doesn't decide whether we answered it, since that client only gets its
+// network boot program once it asks us for it on the pxe boot server port.
+func dhcpSeenDiscover4(req, resp *dhcpv4.DHCPv4, stop bool) *dhcp.Note {
+	arch, bios := dhcpSeenArch4(req)
+	n := &dhcp.Note{
+		MAC:      req.ClientHWAddr.String(),
+		Discover: true,
+		Arch:     arch,
+		BIOS:     bios,
+		IPXE:     isIPXE4(req),
+	}
+	answered := stop && resp != nil
+	if answered && resp.YourIPAddr.IsUnspecified() && resp.BootFileName == "" {
+		return n // a proxy offer, so its boot request decides
+	}
+	n.Answered = &answered
+	if answered && !resp.YourIPAddr.IsUnspecified() {
+		n.IP = resp.YourIPAddr.String() // the lease that we offered it
+	}
+	return n
+}
+
+// dhcpSeenBoot4 returns the note for a pxe boot request from a proxy client,
+// with its ip, and whether we sent it a network boot program.
+func dhcpSeenBoot4(req *dhcpv4.DHCPv4, addr netip.Addr, answered bool) *dhcp.Note {
+	return &dhcp.Note{
+		MAC:      req.ClientHWAddr.String(),
+		Answered: &answered,
+		IP:       addr.String(),
+	}
+}
+
+// dhcpSeenArch4 returns the architecture that a pxe client boots, with the
+// names that we use for each distro, or empty if we don't know it, and whether
+// it's a legacy bios client. A bios client is always x86, and we only install
+// x86_64.
+func dhcpSeenArch4(req *dhcpv4.DHCPv4) (string, bool) {
+	if isBIOS4(req) {
+		return "x86_64", true
+	}
+	switch req.ClientArch()[0] { // isBIOS4 checked that there's one
+	case iana.INTEL_X86PC_HTTP:
+		return "x86_64", true
+	case iana.EFI_X86_64, iana.EFI_BC, iana.EFI_X86_64_HTTP, iana.EFI_BC_HTTP:
+		return "x86_64", false
+	case iana.EFI_ARM64, iana.EFI_ARM64_HTTP:
+		return "aarch64", false
+	case iana.EFI_IA32, iana.EFI_X86_HTTP:
+		return "i386", false
+	case iana.EFI_ARM32, iana.EFI_ARM32_HTTP:
+		return "arm", false
+	case iana.EFI_RISCV64, iana.EFI_RISCV64_HTTP:
+		return "riscv64", false
+	}
+	return "", false
 }
 
 // isBIOS4 returns true if the request is from a legacy bios client. A client

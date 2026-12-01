@@ -38,6 +38,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1454,12 +1455,18 @@ func (obj *DHCPServerRes) otherServer4(req *dhcpv4.DHCPv4) bool {
 // on that port, so they get the nbp right away, but only if they're a host that
 // has no ip for us to check.
 func (obj *DHCPServerRes) proxyOfferHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.DHCPv4, bool) {
-	host := obj.host4(req.ClientHWAddr.String())
+	mac := req.ClientHWAddr.String()
+	host := obj.host4(mac)
 	if host != nil && !host.Proxy {
 		return resp, false // we give this host a lease
 	}
 	if host == nil && len(obj.proxyRanges) == 0 {
 		return resp, false // a regular range might give it a lease
+	}
+	if host == nil && !slices.ContainsFunc(obj.proxyRanges, func(r *DHCPRangeRes) bool {
+		return r.canBoot4(mac)
+	}) {
+		return nil, true // every proxy range excludes this mac
 	}
 
 	// This client is ours to proxy, so it never gets a lease from us, and
@@ -1601,7 +1608,7 @@ func (obj *DHCPServerRes) proxyNBP4(mac string, addr netip.Addr) (*dhcpNBP4, err
 	}
 
 	for _, res := range obj.proxyRanges {
-		if res.contains(addr) {
+		if res.contains(addr) && res.canBoot4(mac) {
 			return res.nbp4(data)
 		}
 	}
@@ -1959,6 +1966,10 @@ type DHCPRangeRes struct {
 	// will be skipped and not allocated.
 	Skip []string `lang:"skip" yaml:"skip"`
 
+	// Excluded lists canonical mac addresses that must not get boot
+	// information from this range. A regular range still gives them leases.
+	Excluded []string `lang:"excluded" yaml:"excluded"`
+
 	// Persist should be true if you want to persist the lease information
 	// to disk so that a new (or changed) invocation of this resource with
 	// the same name, will regain that existing initial state at startup.
@@ -2017,10 +2028,11 @@ type DHCPRangeRes struct {
 	// mutex guards access to records, declined and allocator when running.
 	mutex *sync.Mutex
 
-	from netip.Addr
-	to   netip.Addr
-	mask net.IPMask
-	skip []netip.Addr
+	from     netip.Addr
+	to       netip.Addr
+	mask     net.IPMask
+	skip     []netip.Addr
+	excluded map[string]struct{} // immutable after Init
 }
 
 // Default returns some sensible defaults for this resource.
@@ -2241,6 +2253,13 @@ func (obj *DHCPRangeRes) Validate() error {
 		return err
 	}
 
+	for _, mac := range obj.Excluded {
+		hw, err := net.ParseMAC(mac)
+		if err != nil || hw.String() != mac {
+			return fmt.Errorf("excluded mac address is not canonical: %q", mac)
+		}
+	}
+
 	if err := validateDHCPv4NBP(obj.NBP); err != nil {
 		return err
 	}
@@ -2262,6 +2281,11 @@ func (obj *DHCPRangeRes) Init(init *engine.Init) error {
 	// This sets some private struct fields if it doesn't error.
 	if err := obj.parse(true); err != nil {
 		return err
+	}
+
+	obj.excluded = make(map[string]struct{}, len(obj.Excluded))
+	for _, mac := range obj.Excluded {
+		obj.excluded[mac] = struct{}{}
 	}
 
 	if obj.Proxy { // nothing gets allocated
@@ -2443,6 +2467,10 @@ func (obj *DHCPRangeRes) Cmp(r engine.Res) error {
 		}
 	}
 
+	if err := engineUtil.StrSetCmp(obj.Excluded, res.Excluded); err != nil {
+		return errwrap.Wrapf(err, "the Excluded field differs")
+	}
+
 	if obj.Persist != res.Persist {
 		return fmt.Errorf("the Persist field differs")
 	}
@@ -2526,6 +2554,9 @@ func (obj *DHCPRangeRes) handler4(data *HostData) (func(*dhcpv4.DHCPv4, *dhcpv4.
 			addr, ok := netip.AddrFromSlice(req.ClientIPAddr.To4()) // net.IP -> netip.Addr
 			if !ok || !obj.contains(addr) {
 				return resp, false // maybe for another range
+			}
+			if !obj.canBoot4(mac) {
+				resp.ServerIPAddr = net.IPv4zero
 			}
 			resp.Options.Update(dhcpv4.OptSubnetMask(obj.mask)) // net.IPMask
 			return resp, true
@@ -2616,13 +2647,23 @@ func (obj *DHCPRangeRes) handler4(data *HostData) (func(*dhcpv4.DHCPv4, *dhcpv4.
 		// If mask is not set, some DHCP clients will DECLINE.
 		resp.Options.Update(dhcpv4.OptSubnetMask(obj.mask)) // net.IPMask
 
-		nbp.update4(req, resp)
-		if obj.init.Debug {
-			obj.init.Logf("added NBP server %q and file %q to reply", nbp.server, nbp.file4(req))
+		if obj.canBoot4(mac) {
+			nbp.update4(req, resp)
+			if obj.init.Debug {
+				obj.init.Logf("added NBP server %q and file %q to reply", nbp.server, nbp.file4(req))
+			}
+		} else {
+			resp.ServerIPAddr = net.IPv4zero // clear the next boot server
 		}
 
 		return resp, true
 	}, nil
+}
+
+// canBoot4 reports whether this range can offer boot information to the mac.
+func (obj *DHCPRangeRes) canBoot4(mac string) bool {
+	_, excluded := obj.excluded[mac]
+	return !excluded
 }
 
 // nbp4 returns the network boot program information for this range. It uses the
@@ -3012,12 +3053,13 @@ func dhcpSeenDiscover4(req, resp *dhcpv4.DHCPv4, stop bool) *dhcp.Note {
 		BIOS:     bios,
 		IPXE:     isIPXE4(req),
 	}
-	answered := stop && resp != nil
-	if answered && resp.YourIPAddr.IsUnspecified() && resp.BootFileName == "" {
+	replied := stop && resp != nil
+	if replied && resp.YourIPAddr.IsUnspecified() && resp.BootFileName == "" {
 		return n // a proxy offer, so its boot request decides
 	}
+	answered := replied && resp.BootFileName != ""
 	n.Answered = &answered
-	if answered && !resp.YourIPAddr.IsUnspecified() {
+	if replied && !resp.YourIPAddr.IsUnspecified() {
 		n.IP = resp.YourIPAddr.String() // the lease that we offered it
 	}
 	return n

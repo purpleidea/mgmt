@@ -75,6 +75,16 @@ func decode_inventory($json str) struct{machines map{str: struct{mac str; uid st
 	encoding.decode_json_flexible($json, "struct{machines map{str: struct{mac str; uid str; flavour str; ip str; bios bool; luks bool; install str; roles []str}}; ignored []str}")
 }
 
+# inventory_macs returns the canonical addresses owned by the inventory,
+# including machines without an install token.
+func inventory_macs($machines) {
+	iter.filter(iter.map(map.values($machines), func($m) {
+		golang_strings.to_lower($m->mac)
+	}), func($mac) {
+		net.is_mac($mac)
+	})
+}
+
 # The inventory class puts the state of each machine into this etcd key.
 $status_key = "provisioner_status"
 
@@ -596,6 +606,11 @@ class base($config) {
 		"{}"
 	}
 	$installs = encoding.decode_json_flexible($installs_json, "map{str: struct{token str; seen int; done bool}}") # export this value to parent scope
+
+	# The inventory and the range must agree on which machines are owned by
+	# the inventory, even after the install resources for a machine go away.
+	$inventory = decode_inventory(world.try_getval($inventory_key) <|> "{}")
+	$inventory_macs = inventory_macs($inventory->machines)
 
 	# These are the pxe clients that our dhcp server has seen, by mac.
 	$seen = dhcp.seen() # export this value to parent scope
@@ -1749,9 +1764,9 @@ class base:host($name, $config) {
 	}
 }
 
-# The range class provisions any host that boots from our network, since we
-# don't have a mac address for it. It's a host without a mac, which serves the
-# default menus and installer files, plus a dhcp range which hands them out.
+# The range class serves the default menus and installer files to hosts that
+# aren't in the inventory. The inventory's per-host resources decide when those
+# machines get the installer.
 class base:range($name, $config) {
 	$mac = $config->mac <|> ""
 	panic($mac != "", "provisioner:range $mac must be empty")
@@ -1788,6 +1803,7 @@ class base:range($name, $config) {
 		dhcp:range "${name}" {
 			network => $range_network, # eg: 192.168.42.0/24
 			skip => $range_skip,
+			excluded => $inventory_macs,
 
 			nbp => $host0.provision ?: $host0.nbp,
 			nbp_path => $host0.provision ?: $host0.nbp_path, # with leading slash
@@ -2095,7 +2111,6 @@ class base:inventory($config) {
 	$others = $config->others <|> $no_others
 	$no_problems []str = []
 
-	$inventory = decode_inventory(world.try_getval($inventory_key) <|> "{}")
 	$machines = $inventory->machines
 	$ignored = iter.map($inventory->ignored, func($mac) {
 		golang_strings.to_lower($mac)
@@ -2105,9 +2120,7 @@ class base:inventory($config) {
 	# These are the names of all of the machines that are asked for, and
 	# their macs.
 	$names = list.concat(map.keys($machines), map.keys($others))
-	$macs = list.concat(iter.map(map.values($machines), func($m) {
-		golang_strings.to_lower($m->mac)
-	}), iter.map(map.values($others), func($o) {
+	$macs = list.concat($inventory_macs, iter.map(map.values($others), func($o) {
 		golang_strings.to_lower($o->mac)
 	}))
 

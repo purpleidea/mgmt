@@ -115,10 +115,12 @@ and that's the name your `host` class gets:
 mgmt provisioner --proxy-force --handoff-remote handoff/
 ```
 
-**Warning:** this erases the disk of *every* host that boots from the network!
+**Warning:** this can erase the disk of every host outside the inventory
+that boots from the network!
 Use `--proxy-range` instead of `--proxy-force` to limit it to the hosts which
 get an ip in that range from the other dhcp server. With `--proxy=false`, every
-host that boots from the private network of the provisioner is installed.
+host outside the inventory that boots from the private network is installed. An
+inventory machine only gets boot information for its own install token.
 
 ### Flags
 
@@ -133,8 +135,8 @@ defaults to `~/.ssh/id_ed25519.pub` if that exists, so you usually don't need
 it. Use `--ssh-key ''` to not authorize any key.
 * `--mac` picks the one host to install, once each time that the tool runs.
 Without it, only the ones in the inventory are installed, or with
-`--proxy=false`, every host that boots from the network. (See above.) You don't
-need `--ip`, since the host tells us its ip once it's installed.
+`--proxy=false`, hosts outside the inventory are installed too. You don't need
+`--ip`, since the host tells us its ip once it's installed.
 * `--proxy=false` runs our own dhcp server on a private network, instead of
 using proxy dhcp on the network that you already have.
 * `--handoff-module-path DIR` is the module path that your module imports from.

@@ -365,7 +365,12 @@ func TestDHCPProxy(t *testing.T) {
 	host := &DHCPHostRes{Mac: "de:ad:be:ef:00:01", IP: "198.51.100.42/24", Proxy: true}
 	bios := &DHCPHostRes{Mac: "de:ad:be:ef:00:02", Proxy: true} // no ip to check
 	full := &DHCPHostRes{Mac: "de:ad:be:ef:00:03", IP: "192.0.2.3/24"}
-	rng := &DHCPRangeRes{Network: "198.51.100.0/24", Proxy: true}
+	blocked := "de:ad:be:ef:00:05"
+	rng := &DHCPRangeRes{
+		Network:  "198.51.100.0/24",
+		Proxy:    true,
+		Excluded: []string{blocked, host.Mac},
+	}
 	server, err := newServer(host, bios, full, rng)
 	if err != nil {
 		t.Fatalf("func Init: %v", err)
@@ -430,6 +435,9 @@ func TestDHCPProxy(t *testing.T) {
 	if resp, _ := offer(discover(unknown, uefi, iana.EFI_X86_64)); resp == nil {
 		t.Fatalf("no proxy offer for a uefi client in the range")
 	}
+	if resp, _ := offer(discover(blocked, uefi, iana.EFI_X86_64)); resp != nil {
+		t.Errorf("excluded client got a proxy offer")
+	}
 
 	// A bios client gets the nbp right away, so it must have no ip to check.
 	if resp, stop := offer(discover(unknown, legacy, iana.INTEL_X86PC)); !stop || resp != nil {
@@ -455,6 +463,7 @@ func TestDHCPProxy(t *testing.T) {
 		{full.Mac, "192.0.2.3", false},
 		{unknown, "198.51.100.7", true},
 		{unknown, "203.0.113.7", false},
+		{blocked, "198.51.100.8", false},
 	} {
 		nbp, err := server.proxyNBP4(x.mac, netip.MustParseAddr(x.ip))
 		if err != nil {
@@ -492,9 +501,12 @@ func TestDHCPRangeRequest(t *testing.T) {
 	server.SetName("server")
 	server.leaseTime = 10 * time.Minute
 
+	blocked := "de:ad:be:ef:00:04"
 	rng := &DHCPRangeRes{
-		Network: "192.0.2.0/24",
-		Skip:    []string{"192.0.2.1/24"},
+		Network:  "192.0.2.0/24",
+		Skip:     []string{"192.0.2.1/24"},
+		NBP:      "tftp://192.0.2.1/uefi/shim.efi",
+		Excluded: []string{blocked},
 	}
 	rng.SetName("range")
 	rng.SetParent(server)
@@ -547,6 +559,9 @@ func TestDHCPRangeRequest(t *testing.T) {
 	if resp == nil {
 		t.Fatalf("no offer for %s", macA)
 	}
+	if resp.BootFileName != "/uefi/shim.efi" {
+		t.Errorf("normal client offer got boot file %q", resp.BootFileName)
+	}
 	ip1 := resp.YourIPAddr.String()
 
 	ack(macA, ip1)
@@ -562,6 +577,16 @@ func TestDHCPRangeRequest(t *testing.T) {
 	nak("de:ad:be:ef:00:03", ip1)         // leased to someone else
 	nak("de:ad:be:ef:00:03", "192.0.2.1") // skipped
 	ack("de:ad:be:ef:00:03", "192.0.2.101")
+
+	resp, stop := send(dhcpv4.MessageTypeDiscover, blocked, "")
+	if !stop || resp == nil || resp.YourIPAddr.IsUnspecified() {
+		t.Fatal("excluded client did not get a lease offer")
+	}
+	if resp.BootFileName != "" || !resp.ServerIPAddr.IsUnspecified() ||
+		resp.Options.Has(dhcpv4.OptionBootfileName) || resp.Options.Has(dhcpv4.OptionTFTPServerName) {
+		t.Errorf("excluded client got boot information: %s", resp.Summary())
+	}
+	ack(blocked, resp.YourIPAddr.String())
 }
 
 func TestDHCPRangeReleaseInform(t *testing.T) {

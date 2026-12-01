@@ -1,0 +1,12 @@
+-- main.mcl --
+import "embedded/provisioner"
+import "world"
+
+$inventory = provisioner.decode_inventory(world.try_getval("provisioner_inventory") <|> "{}")
+$macs = provisioner.inventory_macs($inventory->machines)
+test $macs {}
+-- WORLD/str/provisioner_inventory --
+{"machines":{"install":{"mac":"52:54:00:AA:BB:01","install":"new"},"ready":{"mac":"52:54:00:aa:bb:02"},"bad":{"mac":"invalid"}}}
+-- OUTPUT --
+Vertex: test[52:54:00:aa:bb:01]
+Vertex: test[52:54:00:aa:bb:02]

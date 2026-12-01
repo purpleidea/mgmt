@@ -114,8 +114,8 @@ if remote.is_child() {
 
 	# With --mac, we install that one host, once each time that we start,
 	# since it has the token of this run. Without a mac address, a range
-	# installs any host which asks, but with proxy dhcp, that's on the
-	# network that you already have, so only with --proxy-range or
+	# installs hosts outside the inventory. With proxy dhcp that's on the
+	# existing network, so we only do it with --proxy-range or
 	# --proxy-force. Without either of them, we only install the hosts in
 	# the inventory.
 	$mac = provisioner.cli_mac()

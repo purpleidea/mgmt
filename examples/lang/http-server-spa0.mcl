@@ -1,0 +1,52 @@
+# This serves the webui in the root dir, and the API which it uses. You can try
+# the API with curl:
+#
+#	curl http://127.0.0.1:8080/myapp/api/
+#	curl -N http://127.0.0.1:8080/myapp/api/events
+#	curl -X PATCH -H 'Content-Type: application/json' \
+#		-d '{"ops": [{"op": "set", "path": ["name"], "value": "web"}]}' \
+#		http://127.0.0.1:8080/myapp/api/stores/settings
+#
+# The last one changes the settings, which changes the status, and the events
+# stream shows both. See engine/resources/http_server_spa/README.md for more.
+import "encoding"
+import "fmt"
+import "world"
+
+$root = "/tmp/mgmt-http-server-spa/"
+
+# The webui can only write settings of this type, which is how we read them.
+$settings_type = "struct{name str}"
+
+file $root {
+	state => "exists",
+}
+
+http:server "127.0.0.1:8080" {}
+
+http:server:spa "/myapp/" {
+	root => $root, # or a single golang wasm, eg: wasm => "/tmp/main.wasm",
+
+	stores => {
+		"settings" => "etcd:///examples/http-server-spa/settings",
+		"status" => "etcd:///examples/http-server-spa/status",
+	},
+	writable => ["settings"],
+	types => {
+		"settings" => $settings_type,
+	},
+}
+
+File[$root] -> Http:Server:Spa["/myapp/"]
+
+# The webui writes the settings, and we read them reactively.
+$raw = world.getval("examples/http-server-spa/settings")
+$json = if $raw->exists { $raw->value } else { "{}" }
+$settings = encoding.decode_json_flexible($json, $settings_type)
+$name str = $settings->name
+
+# We write the status, and the webui sees it live.
+json:edit "examples-http-server-spa-status" {
+	store => "etcd:///examples/http-server-spa/status",
+	edits => [fmt.printf(".name_length = %d", len($name))],
+}

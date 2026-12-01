@@ -180,10 +180,12 @@ if [ "${#packages[@]}" -gt 0 ]; then
 fi
 
 # The http server ui main package has a js && wasm build tag, so go list leaves
-# it out above, and we vet it here for its own platform instead.
-wasm="./engine/resources/http_server_ui/"
-echo -e "\tgo vet: ${wasm} (js/wasm)"
-GOOS=js GOARCH=wasm go vet -source "${wasm}" || failures=$( [ -n "$failures" ] && echo "$failures\\ngo vet -source ${wasm} (js/wasm)" || echo "go vet -source ${wasm} (js/wasm)" )
+# it out above, and the http server spa client has a file with that tag, so we
+# vet them here for their own platform too.
+for wasm in "./engine/resources/http_server_ui/" "./engine/resources/http_server_spa/client/"; do
+	echo -e "\tgo vet: ${wasm} (js/wasm)"
+	GOOS=js GOARCH=wasm go vet -source "${wasm}" || failures=$( [ -n "$failures" ] && echo "$failures\\ngo vet -source ${wasm} (js/wasm)" || echo "go vet -source ${wasm} (js/wasm)" )
+done
 
 # loop through individual *.go files
 for file in `find . -maxdepth 9 \( -type f -o -type l \) -name '*.go' -not -path './old/*' -not -path './tmp/*' -not -path './vendor/*' -not -path './sites/*'`; do

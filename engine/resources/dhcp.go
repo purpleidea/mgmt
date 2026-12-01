@@ -101,8 +101,9 @@ const (
 // mix of proxy and regular hosts and ranges can be served at the same time.
 //
 // It remembers each pxe client that asks it to network boot, whether it answers
-// it or not, in a Local value, which a local:///dhcp-seen JSONStore reads. It's
-// by mac address, with when we first and last saw it, what it boots, whether we
+// it or not, in a Local value, which the dhcp.seen function in the res/dhcp mcl
+// module returns, and which a local:///dhcp-seen JSONStore reads too. It's by
+// mac address, with when we first and last saw it, what it boots, whether we
 // answered it, and its ip, if we know it. It's bounded, since anyone on the
 // network can send us any mac, and we forget a client once we haven't seen it
 // for SeenTTL seconds. They can also be kept in a SeenStore, eg: in etcd, for

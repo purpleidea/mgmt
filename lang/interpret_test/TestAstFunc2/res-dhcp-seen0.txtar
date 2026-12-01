@@ -1,0 +1,13 @@
+-- main.mcl --
+import "fmt"
+import "res/dhcp"
+
+# These are the pxe clients that a dhcp:server on this host has seen.
+forkv $mac, $client in dhcp.seen() {
+	test [fmt.printf("%s: %s %t %t %s %d", $mac, $client->arch, $client->bios, $client->answered, $client->ip, $client->last - $client->first)] {}
+}
+-- LOCAL/value/dhcp-seen str --
+"{\"52:54:00:aa:bb:01\": {\"first\": 10, \"last\": 70, \"arch\": \"x86_64\", \"answered\": true, \"ip\": \"192.0.2.5\"}, \"52:54:00:aa:bb:02\": {\"first\": 5, \"last\": 5, \"arch\": \"x86_64\", \"bios\": true}}"
+-- OUTPUT --
+Vertex: test[52:54:00:aa:bb:01: x86_64 false true 192.0.2.5 60]
+Vertex: test[52:54:00:aa:bb:02: x86_64 true false  0]

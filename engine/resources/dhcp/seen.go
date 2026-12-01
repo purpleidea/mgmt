@@ -28,7 +28,7 @@
 // additional permission.
 
 // Package dhcp has what the dhcp resources share with the rest of mgmt, eg: the
-// pxe clients that a dhcp:server remembers.
+// pxe clients that a dhcp:server remembers, which the res/dhcp functions read.
 package dhcp
 
 import (

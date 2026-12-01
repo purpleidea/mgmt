@@ -1650,6 +1650,122 @@ class base:handoff($config) {
 	}
 }
 
+# The request class installs a host that someone asked for, under its $name,
+# which is its hostname too. Its $config is the whole config of the host class,
+# which the caller makes, and $extra are the problems with it that the caller
+# found, if any. Anyone with access to our etcd can ask for a host, so we check
+# it too so that a bad one doesn't stop us from installing all of the others. If
+# it has any $problems, then we print them, and we skip it. Once it's installed
+# and it has reported to us, we put its name and its handoff into its record, so
+# that it still has them once the request is gone, and then $installed is true,
+# so that the caller can remove its request. If a host with this name had the
+# remote handoff before, then its done latch is still there, so we clear it
+# before this one has a record, so that it gets the handoff too.
+class base:request($name, $config, $extra) {
+	$mac str = $config->mac <|> ""
+	$ip str = $config->ip <|> ""
+	$uid str = $config->repo <|> ""
+	$handoff str = $config->handoff <|> ""
+	$sshkey str = $config->sshkey <|> ""
+
+	# A name must only be used by one host, so if a record from another host
+	# has this name, such as an svc host, then we wait until it's gone since
+	# two of them would conflict. This host can have one.
+	$no_record = struct{
+		ip => "",
+		sshkey => "",
+		hostkey => "",
+		source => "",
+		name => "",
+		handoff => "",
+	}
+	$record = $hosts[$mac] <|> $no_record
+	$recorded = $mac in map.keys($hosts) # it has reported to us
+	$own_count = if $record->name == $name {
+		1
+	} else {
+		0
+	}
+	$named = iter.filter(map.values($hosts), func($r) {
+		$r->name == $name
+	})
+
+	$problems = list.concat(iter.filter([
+		if len($named) > $own_count {
+			"another host's record has its name"
+		} else {
+			""
+		},
+		if regexp.match("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", $name) {
+			""
+		} else {
+			"its name must be a valid hostname"
+		},
+		if net.is_mac($mac) {
+			""
+		} else {
+			"its mac is invalid"
+		},
+		if regexp.match("^[a-z]+[0-9]+-[a-z0-9_]+$", $uid) {
+			""
+		} else {
+			"its uid is invalid"
+		},
+		if $network != "" and $ip == "" {
+			"it needs an ip on our own network"
+		} else {
+			""
+		},
+		if $handoff == "remote" and $sshkey == "" {
+			"the remote handoff needs an $sshkey"
+		} else {
+			""
+		},
+	], func($problem) {
+		$problem != ""
+	}), $extra) # export this value to parent scope
+
+	# Once it's installed, it has a record, which is either new, or it
+	# already has our name since we were doing this before.
+	$ours = $record->name == "" or $record->name == $name
+	$installed = len($problems) == 0 and $recorded and $ours # export this value to parent scope
+
+	if len($problems) > 0 {
+		print "provisioner-request-${name}" {
+			msg => fmt.printf("skipping %s, since %s", $name, golang_strings.join($problems, ", and ")),
+
+			Meta:autogroup => false,
+		}
+	} else {
+		print "provisioner-request-${name}" {
+			msg => fmt.printf("installing %s at %s with %s, for the %s handoff", $name, $mac, $uid, $handoff),
+
+			Meta:autogroup => false,
+		}
+
+		include host($name, $config)
+
+		if $installed {
+			json:edit "provisioner-request-${name}" {
+				store => "etcd:///${store_key}",
+				edits => [
+					".[\"${mac}\"].name = \"${name}\"",
+					".[\"${mac}\"].handoff = \"${handoff}\"",
+				],
+			}
+		}
+
+		# We only clear the latch before it has a record since the
+		# handoff needs one so this can't make the handoff run twice.
+		if $handoff == "remote" and not $recorded and remote.is_done($name) {
+			remote "${name}" {
+				remote => "ssh://root@${name}:22", # this must be valid, but it's unused
+				clear => true,
+			}
+		}
+	}
+}
+
 # The runner class installs each host that it's asked for while it's running, so
 # that we can be a long running provisioner service. To ask for a host, add an
 # entry with its name to our provisioner namespace in etcd, with its config as
@@ -1727,66 +1843,13 @@ class base:runner($config) {
 			""
 		}
 
-		# A name must only be used by one host, so if a record from
-		# another host has this name, such as an svc host, then we wait
-		# until it's gone, since two of them would conflict. This host
-		# can have one.
-		$no_record = struct{
-			ip => "",
-			sshkey => "",
-			hostkey => "",
-			source => "",
-			name => "",
-			handoff => "",
-		}
-		$own_record = $hosts[$mac] <|> $no_record
-		$own_count = if $own_record->name == $k {
-			1
-		} else {
-			0
-		}
-		$named = iter.filter(map.values($hosts), func($record) {
-			$record->name == $k
-		})
-
-		# Anyone with access to our etcd can add an entry, so we check
-		# it, so that a bad one doesn't stop us from installing all of
-		# the others. The future security changes will make this harder.
+		# These are the problems that only the runner looks for, and the
+		# request class checks the rest.
 		$problems = iter.filter([
-			if len($named) > $own_count {
-				"another host's record has its name"
-			} else {
-				""
-			},
-			if regexp.match("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", $k) {
-				""
-			} else {
-				"its name must be a valid hostname"
-			},
-			if net.is_mac($mac) {
-				""
-			} else {
-				"its mac is invalid"
-			},
-			if regexp.match("^[a-z]+[0-9]+-[a-z0-9_]+$", $uid) {
-				""
-			} else {
-				"its uid is invalid"
-			},
-			if $network != "" and $ip == "" {
-				"it needs an ip on our own network"
-			} else {
-				""
-			},
 			if $handoff == "remote" or $svc {
 				""
 			} else {
 				"its handoff must be remote or svc"
-			},
-			if $handoff == "remote" and $sshkey == "" {
-				"the remote handoff needs an $sshkey"
-			} else {
-				""
 			},
 			if $svc and $etcd_server_hostkey == "" {
 				"svc needs the provisioner_etcd_server key, with a hostkey"
@@ -1797,75 +1860,38 @@ class base:runner($config) {
 			$problem != ""
 		})
 
-		if len($problems) > 0 {
-			print "provisioner-runner-${k}" {
-				msg => fmt.printf("skipping %s, since %s", $k, golang_strings.join($problems, ", and ")),
+		include request($k, struct{
+			repo => $uid,
+			flavour => $flavour,
+			mac => $mac,
+			ip => $ip, # only needed on our own network
+			proxy => $proxy, # it must match the base
+			#bios => false, # false or absent means use uefi
+			#password => "", # openssl passwd -6
+			sshkey => "${sshkey}", # root ssh pub key to add
+			#part => $st->part,
+			luks => $luks,
+			#packages => $st->packages,
+			#provision => true, # default if unspecified
+			handoff => $handoff,
+			handoff_svc_sshurl => $svc_sshurl,
+			handoff_svc_hostkey => $svc_hostkey,
+			handoff_svc_sshid => $svc_sshid,
+			#handoff => "exec", # sets up mgmt with handoff_exec
+			#handoff_exec => "mgmt run --ssh-url='${etcd_server_sshurl}' --ssh-hostkey='${etcd_server_hostkey}' --ssh-id='${sshid}' --seeds=http://127.0.0.1:2379 --no-autoedges --no-autogroup --no-pgp empty",
+			#handoff_code => "/etc/mgmt/", # one way to do it
+			#handoff_module_path => "/etc/mgmt/modules/",
+			handoff_hostname => $k,
+			#bmc_uri => $st->bmc_uri,
+		}, $problems) as req
 
-				Meta:autogroup => false,
-			}
-		} else {
-			print "provisioner-runner-${k}" {
-				msg => fmt.printf("installing %s at %s with %s, for the %s handoff", $k, $mac, $uid, $handoff),
+		# Once it's installed, its record has its name and its handoff,
+		# so we remove this entry, which is ours to remove, since it's
+		# in our namespace. That also stops us from installing it again.
+		if $req.installed {
+			kv "provisioner/${k}" {} # without a value, this removes the entry
 
-				Meta:autogroup => false,
-			}
-
-			include host($k, struct{
-				repo => $uid,
-				flavour => $flavour,
-				mac => $mac,
-				ip => $ip, # only needed on our own network
-				proxy => $proxy, # it must match the base
-				#bios => false, # false or absent means use uefi
-				#password => "", # openssl passwd -6
-				sshkey => "${sshkey}", # root ssh pub key to add
-				#part => $st->part,
-				luks => $luks,
-				#packages => $st->packages,
-				#provision => true, # default if unspecified
-				handoff => $handoff,
-				handoff_svc_sshurl => $svc_sshurl,
-				handoff_svc_hostkey => $svc_hostkey,
-				handoff_svc_sshid => $svc_sshid,
-				#handoff => "exec", # sets up mgmt with handoff_exec
-				#handoff_exec => "mgmt run --ssh-url='${etcd_server_sshurl}' --ssh-hostkey='${etcd_server_hostkey}' --ssh-id='${sshid}' --seeds=http://127.0.0.1:2379 --no-autoedges --no-autogroup --no-pgp empty",
-				#handoff_code => "/etc/mgmt/", # one way to do it
-				#handoff_module_path => "/etc/mgmt/modules/",
-				handoff_hostname => $k,
-				#bmc_uri => $st->bmc_uri,
-			}) as host0
-
-			# Once it's installed, it has a record, which is either
-			# new or it already has our name, since we were doing
-			# this before. We put our name and our handoff into it
-			# so that it still has them once this entry is gone, and
-			# then we remove this entry, which is ours to remove,
-			# since it's in our namespace.
-			$record = $host0.record
-			if $host0.provisioned and ($record->name == "" or $record->name == $k) {
-				json:edit "provisioner-runner-${k}" {
-					store => "etcd:///${store_key}",
-					edits => [
-						".[\"${mac}\"].name = \"${k}\"",
-						".[\"${mac}\"].handoff = \"${handoff}\"",
-					],
-				}
-				kv "provisioner/${k}" {} # without a value, this removes the entry
-
-				Json:Edit["provisioner-runner-${k}"] -> Kv["provisioner/${k}"]
-			}
-
-			# If a host with this name had the handoff before, then
-			# its done latch is still there, so we clear it, so that
-			# this one has the handoff too. We only do that before
-			# it has a record, since the handoff needs one, so this
-			# can't make the handoff run twice.
-			if $handoff == "remote" and not $host0.provisioned and remote.is_done($k) {
-				remote "${k}" {
-					remote => "ssh://root@${k}:22", # this must be valid, but it's unused
-					clear => true,
-				}
-			}
+			Json:Edit["provisioner-request-${k}"] -> Kv["provisioner/${k}"]
 		}
 	}
 

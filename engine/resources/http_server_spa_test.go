@@ -63,7 +63,7 @@ type testSPA struct {
 
 // newTestSPA starts an http:server at this address, with this spa in it, at
 // /app/.
-func newTestSPA(t *testing.T, address string, spa *HTTPServerSPARes) *testSPA {
+func newTestSPA(t *testing.T, address string, spa engine.GroupableRes) *testSPA {
 	t.Helper()
 	init := testJSONStoreInit(t)
 	events := make(chan struct{}, 1)
@@ -463,53 +463,99 @@ func TestHTTPServerSPARedirectPath(t *testing.T) {
 	}
 }
 
-// TestHTTPServerSPAStalledClient checks that an events client which stopped
-// reading doesn't delay a write, or another client, and that the drain cuts it
-// right away, instead of when its write deadline expires.
-func TestHTTPServerSPAStalledClient(t *testing.T) {
-	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{
-		Root: t.TempDir() + "/",
-		Stores: map[string]string{
-			"big": "local:///big",
-		},
-		Writable: []string{"big"},
-	})
+// testStalledSPA wraps one event stream with a writer that stalls on a
+// document.
+type testStalledSPA struct {
+	*HTTPServerSPARes
+	writing chan struct{}
+	expired chan struct{}
+}
 
-	// This one never reads, so a big document fills up its connection.
-	conn, err := net.Dial("tcp", ts.addr)
+func (obj *testStalledSPA) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.URL.RawQuery == "stalled" {
+		w = &testSPAStalledWriter{ResponseWriter: w, spa: obj, ctx: req.Context()}
+	}
+	obj.HTTPServerSPARes.ServeHTTP(w, req)
+}
+
+type testSPAStalledWriter struct {
+	http.ResponseWriter
+	spa *testStalledSPA
+	ctx context.Context
+}
+
+func (obj *testSPAStalledWriter) Unwrap() http.ResponseWriter {
+	return obj.ResponseWriter
+}
+
+func (obj *testSPAStalledWriter) Write(p []byte) (int, error) {
+	if !bytes.HasPrefix(p, []byte("event: "+api.EventDoc+"\n")) {
+		return obj.ResponseWriter.Write(p)
+	}
+	close(obj.spa.writing)
+	select {
+	case <-obj.spa.expired:
+		return 0, os.ErrDeadlineExceeded
+	case <-obj.ctx.Done(): // release the handler if the test fails early
+		return 0, obj.ctx.Err()
+	}
+}
+
+func (obj *testSPAStalledWriter) SetWriteDeadline(deadline time.Time) error {
+	if !deadline.IsZero() && !deadline.After(time.Now()) {
+		close(obj.spa.expired)
+	}
+	return nil
+}
+
+// TestHTTPServerSPAStalledClient checks that a blocked document write doesn't
+// delay a patch or another events client, and that draining interrupts it.
+func TestHTTPServerSPAStalledClient(t *testing.T) {
+	spa := &testStalledSPA{
+		HTTPServerSPARes: &HTTPServerSPARes{
+			Root: t.TempDir() + "/",
+			Stores: map[string]string{
+				"settings": "local:///settings",
+			},
+			Writable: []string{"settings"},
+		},
+		writing: make(chan struct{}),
+		expired: make(chan struct{}),
+	}
+	ts := newTestSPA(t, "127.0.0.1:0", spa)
+	c := &http.Client{
+		Transport: &http.Transport{ResponseHeaderTimeout: 10 * time.Second},
+	}
+	defer c.CloseIdleConnections()
+	resp, err := c.Get(ts.url + "api/events?stalled")
 	if err != nil {
-		t.Fatalf("func Dial: %v", err)
+		t.Fatal(err)
 	}
-	defer conn.Close()
-	if tcp, ok := conn.(*net.TCPConn); ok {
-		_ = tcp.SetReadBuffer(4096) // fill up sooner
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("events got status %d", resp.StatusCode)
 	}
-	request := fmt.Sprintf("GET /app/api/events HTTP/1.1\r\nHost: %s\r\n\r\n", ts.addr)
-	if _, err := conn.Write([]byte(request)); err != nil {
-		t.Fatalf("request Write: %v", err)
+	select {
+	case <-spa.writing:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stalled handler did not write a document")
 	}
 
 	events := testSPAEvents(t, ts.url)
-	testSPAWaitDoc(t, events, "big", `{}`)
+	testSPAWaitDoc(t, events, "settings", `{}`)
 
-	// Each change sends the whole document, so this is more than the 4MB
-	// that the kernel can buffer for the stalled client.
-	for i := 0; i < 8; i++ {
-		big := strings.Repeat(string(rune('a'+i)), 900*1024)
-		body := fmt.Sprintf(`{"ops": [{"op": "set", "path": ["data"], "value": %q}]}`, big)
-		if code := testSPAPatch(t, ts.url, "big", body, nil); code != http.StatusOK {
-			t.Fatalf("big patch got: %d", code)
-		}
-		testSPAWaitDoc(t, events, "big", fmt.Sprintf(`{"data":%q}`, big))
+	body := `{"ops": [{"op": "set", "path": ["mode"], "value": "ready"}]}`
+	if code := testSPAPatch(t, ts.url, "settings", body, nil); code != http.StatusOK {
+		t.Fatalf("patch got status %d", code)
 	}
+	testSPAWaitDoc(t, events, "settings", `{"mode":"ready"}`)
 
-	body := `{"ops": [{"op": "del", "path": ["data"]}]}`
-	if code := testSPAPatch(t, ts.url, "big", body, nil); code != http.StatusOK {
-		t.Fatalf("small patch got: %d", code)
+	ts.stop()
+	select {
+	case <-spa.expired:
+	default:
+		t.Error("the drain did not expire the stalled writer's deadline")
 	}
-	testSPAWaitDoc(t, events, "big", `{}`)
-
-	ts.stop() // fails if the stalled client holds up the drain
 }
 
 // TestHTTPServerSPAClient checks the client, and that its Watch reconnects to

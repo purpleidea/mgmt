@@ -408,9 +408,10 @@ func TestHTTPServerProxySameFileConcurrently(t *testing.T) {
 	gate := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		arrived <- struct{}{}
-		select { // hold the first few so they all overlap
+		select {
 		case <-gate:
-		case <-time.After(500 * time.Millisecond):
+		case <-req.Context().Done():
+			return
 		}
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(full)))
 		_, _ = w.Write(full)
@@ -426,10 +427,12 @@ func TestHTTPServerProxySameFileConcurrently(t *testing.T) {
 
 	wg := &sync.WaitGroup{}
 	errs := make(chan error, clients)
+	finished := make(chan struct{}, clients)
 	for i := 0; i < clients; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			defer func() { finished <- struct{}{} }()
 			status, body, err := testProxyGet(client, proxy.url+"/p/f")
 			if err != nil {
 				errs <- err
@@ -440,12 +443,16 @@ func TestHTTPServerProxySameFileConcurrently(t *testing.T) {
 			}
 		}()
 	}
-	go func() { // release once a few are in, or after the timeout
-		for i := 0; i < 2; i++ {
-			<-arrived
+overlap:
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-finished:
+			t.Error("a client finished before two upstream requests overlapped")
+			break overlap
 		}
-		close(gate)
-	}()
+	}
+	close(gate)
 	wg.Wait()
 	close(errs)
 	for err := range errs {

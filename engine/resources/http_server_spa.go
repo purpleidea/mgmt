@@ -44,6 +44,7 @@ import (
 	"io"
 	"math"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
@@ -154,8 +155,10 @@ var _ HTTPServerGroupableRes = &HTTPServerSPARes{} // compile time check
 // client only ever gets the newest document, and it never delays any other
 // client or the writes. The stream ends when the http server stops, eg: on a
 // graph swap, so the client must reconnect, and then it gets every document
-// again. A browser request from another website can't write anything, but there
-// is no auth, so anyone who can reach this can read every store, and write the
+// again. A browser request from another website can't write anything, and on a
+// loopback address, a request must have a loopback Host too, eg: localhost, so
+// that a web page can't reach us with a name that resolves to one. But there is
+// no auth, so anyone who can reach this can read every store, and write the
 // writable ones.
 type HTTPServerSPARes struct {
 	traits.Base      // add the base methods without re-implementation
@@ -583,6 +586,10 @@ func (obj *HTTPServerSPARes) AcceptHTTP(req *http.Request) error {
 
 // ServeHTTP is the standard HTTP handler that will be used here.
 func (obj *HTTPServerSPARes) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if err := httpServerSPACheckHost(req); err != nil {
+		httpServerSPAWriteError(w, http.StatusForbidden, err, nil)
+		return
+	}
 	rel := strings.TrimPrefix(req.URL.Path, obj.getPath())
 	if rel == "api" || strings.HasPrefix(rel, "api/") {
 		obj.serveAPI(w, req, rel)
@@ -1164,6 +1171,42 @@ func httpServerSPAMethod(w http.ResponseWriter, req *http.Request, methods ...st
 	w.Header().Set("Allow", strings.Join(methods, ", "))
 	httpServerSPAWriteError(w, http.StatusMethodNotAllowed, fmt.Errorf("method not allowed"), nil)
 	return false
+}
+
+// httpServerSPACheckHost returns an error if a request came in on a loopback
+// address, but doesn't have a loopback Host. Only this machine can reach a
+// loopback address, but so can a web page in a browser on it, if the name of
+// that page resolves to a loopback address, eg: with DNS rebinding. Then that
+// name is the Host, and the browser treats us as the same origin as the page,
+// so CrossOriginProtection would let it write. A loopback Host can't be such a
+// page. This isn't auth, since anyone on this machine can still reach us.
+func httpServerSPACheckHost(req *http.Request) error {
+	local, ok := req.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if !ok || !httpServerSPALoopback(local.String()) {
+		return nil // we're not on a loopback address
+	}
+	if req.Host == "" {
+		return nil // only an HTTP/1.0 client can leave it out, not a browser
+	}
+	if !httpServerSPALoopback(req.Host) {
+		return fmt.Errorf("the host must be a loopback address, eg: localhost")
+	}
+	return nil
+}
+
+// httpServerSPALoopback returns true if this host, which may have a port, is
+// localhost, or a name in it, eg: app.localhost, or a loopback ip.
+func httpServerSPALoopback(host string) bool {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]") // ipv6
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return true // browsers never look these up in dns
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // httpServerSPAAcceptsGzip returns true if the client accepts gzip.

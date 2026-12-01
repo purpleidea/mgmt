@@ -199,3 +199,10 @@ for event := range c.Watch(ctx) { // it reconnects by itself
 A browser request from another website can't write anything. There's no auth
 yet, so anyone who can reach the server can read every store, and write the
 writable ones. Only let trusted clients reach it.
+
+On a loopback address, eg: `127.0.0.1:8080`, a request must also have a loopback
+`Host`, eg: `localhost:8080` or `127.0.0.1:8080`, or it's a `403`. Otherwise a
+web page in a browser on the same machine could reach the server with a name
+that resolves to a loopback address (DNS rebinding), and since the browser would
+see the server as the same website as that page, it could write. So use a
+loopback name or ip in the url, and not some other name for it.

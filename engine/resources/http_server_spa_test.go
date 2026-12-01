@@ -297,6 +297,60 @@ func TestHTTPServerSPAStores(t *testing.T) {
 	}
 }
 
+// TestHTTPServerSPAHost checks that on a loopback address, only a request with
+// a loopback Host is served, so that a DNS rebinding web page can't write.
+func TestHTTPServerSPAHost(t *testing.T) {
+	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{
+		Root: t.TempDir() + "/",
+		Stores: map[string]string{
+			"settings": "local:///settings",
+		},
+		Writable: []string{"settings"},
+	})
+	_, port, err := net.SplitHostPort(ts.addr)
+	if err != nil {
+		t.Fatalf("func SplitHostPort: %v", err)
+	}
+
+	tests := []struct {
+		host string
+		ok   bool
+	}{
+		{ts.addr, true},
+		{"localhost:" + port, true},
+		{"LocalHost.:" + port, true},
+		{"app.localhost:" + port, true},
+		{"127.0.0.2:" + port, true},
+		{"[::1]:" + port, true},
+		{"localhost", true},
+		{"evil.example:" + port, false},
+		{"evil.example", false},
+		{"localhost.evil.example:" + port, false},
+		{"127.0.0.1.evil.example:" + port, false},
+	}
+	body := `{"ops": [{"op": "set", "path": ["name"], "value": "evil"}]}`
+	for _, tc := range tests {
+		for _, method := range []string{http.MethodGet, http.MethodPatch} {
+			req, err := http.NewRequest(method, ts.url+"api/stores/settings", strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("func NewRequest: %v", err)
+			}
+			req.Host = tc.host
+			req.Header.Set("Content-Type", api.ContentType)
+			client := &http.Client{Timeout: 10 * time.Second}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("func Do: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			if forbidden := resp.StatusCode == http.StatusForbidden; forbidden == tc.ok {
+				t.Errorf("%s with host %s got: %d", method, tc.host, resp.StatusCode)
+			}
+		}
+	}
+}
+
 // TestHTTPServerSPAStalledClient checks that an events client which stopped
 // reading doesn't delay a write, or another client, and that the drain cuts it
 // right away, instead of when its write deadline expires.

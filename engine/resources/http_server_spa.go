@@ -713,10 +713,9 @@ func (obj *HTTPServerSPARes) servePatch(w http.ResponseWriter, req *http.Request
 	}
 
 	req.Body = http.MaxBytesReader(w, req.Body, httpServerSPAMaxBytes)
-	edit := &api.Edit{}
-	decoder := json.NewDecoder(req.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(edit); err != nil {
+	// Read the whole bounded body so the limit also covers trailing data.
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			httpServerSPAWriteError(w, http.StatusRequestEntityTooLarge, err, nil)
@@ -725,6 +724,20 @@ func (obj *HTTPServerSPARes) servePatch(w http.ResponseWriter, req *http.Request
 		httpServerSPAWriteError(w, http.StatusBadRequest, errwrap.Wrapf(err, "invalid edit"), nil)
 		return
 	}
+
+	edit := &api.Edit{}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(edit); err != nil {
+		httpServerSPAWriteError(w, http.StatusBadRequest, errwrap.Wrapf(err, "invalid edit"), nil)
+		return
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); err != io.EOF {
+		httpServerSPAWriteError(w, http.StatusBadRequest, fmt.Errorf("the body must contain exactly one edit"), nil)
+		return
+	}
+
 	ops, err := httpServerSPAOps(edit.Ops)
 	if err != nil {
 		httpServerSPAWriteError(w, http.StatusBadRequest, err, nil)

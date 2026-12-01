@@ -237,6 +237,49 @@ func testSPAPatch(t *testing.T, url, store, body string, header map[string]strin
 	return resp.StatusCode
 }
 
+// TestHTTPServerSPAPatchBody checks that the entire body is validated before
+// any edit is stored.
+func TestHTTPServerSPAPatchBody(t *testing.T) {
+	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{
+		Root: t.TempDir() + "/",
+		Stores: map[string]string{
+			"settings": "local:///settings",
+		},
+		Writable: []string{"settings"},
+	})
+
+	const edit = `{"ops":[{"op":"set","path":["name"],"value":"web"}]}`
+	padding := strings.Repeat(" ", httpServerSPAMaxBytes-len(edit))
+	tests := []struct {
+		name string
+		body string
+		code int
+	}{
+		{"trailing data", edit + " invalid", http.StatusBadRequest},
+		{"second value", edit + " {}", http.StatusBadRequest},
+		{"oversized", edit + padding + " ", http.StatusRequestEntityTooLarge},
+		{"oversized with second value", edit + " {}" + padding, http.StatusRequestEntityTooLarge},
+		{"at limit", edit + padding, http.StatusOK},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if code := testSPAPatch(t, ts.url, "settings", tc.body, nil); code != tc.code {
+				t.Errorf("status = %d, want %d", code, tc.code)
+			}
+			value, err := ts.init.Local.ValueGet(context.Background(), "settings")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.code != http.StatusOK && value != nil {
+				t.Errorf("rejected patch wrote %v", value)
+			}
+			if tc.code == http.StatusOK && value == nil {
+				t.Error("accepted patch did not write")
+			}
+		})
+	}
+}
+
 // TestHTTPServerSPAStores checks the store API from start to end, and that the
 // events stream ends at the start of the drain, so it can't hold up the graph
 // swap. There's no ShutdownTimeout, so the drain would wait for it forever.

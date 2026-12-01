@@ -1451,9 +1451,8 @@ func (obj *DHCPServerRes) otherServer4(req *dhcpv4.DHCPv4) bool {
 // the pxe boot server port once it has its lease. We decide what to send it at
 // that point, since that's when we know its ip. The pxe spec requires option 43
 // in this offer, but many uefi firmwares only boot reliably without it, so we
-// leave it out. Legacy bios clients ignore an offer without it, and never ask
-// on that port, so they get the nbp right away, but only if they're a host that
-// has no ip for us to check.
+// leave it out. Legacy bios clients ignore an offer without it, so they can't
+// be served this way.
 func (obj *DHCPServerRes) proxyOfferHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.DHCPv4, bool) {
 	mac := req.ClientHWAddr.String()
 	host := obj.host4(mac)
@@ -1484,13 +1483,6 @@ func (obj *DHCPServerRes) proxyOfferHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.
 		}
 		return nil, true
 	}
-	bios := isBIOS4(req)
-	if bios && (host == nil || host.ipv4Addr != nil) {
-		if obj.init.Debug {
-			obj.init.Logf("can't check the ip of bios client %s", req.ClientHWAddr)
-		}
-		return nil, true
-	}
 
 	serverID, err := obj.serverID4()
 	if err != nil || serverID == nil { // the nil was checked in Init
@@ -1498,24 +1490,8 @@ func (obj *DHCPServerRes) proxyOfferHandler4(req, resp *dhcpv4.DHCPv4) (*dhcpv4.
 		return nil, true
 	}
 	proxyReply4(req, resp, serverID)
-
-	if !bios {
-		resp.ServerIPAddr = serverID.To4() // where to send the boot request
-		obj.init.Logf("sending a proxy offer to MAC %s", req.ClientHWAddr)
-		return resp, true
-	}
-
-	nbp, err := host.nbp4(&HostData{NBP: obj.NBP, IPXE: obj.IPXE})
-	if err != nil {
-		obj.init.Logf("%s: invalid nbp: %v", host, err)
-		return nil, true
-	}
-	nbp.update4(req, resp)
-	// The pxe discovery control option (tag 6) with bit 3 set (8) means to
-	// boot the file in this offer, instead of looking for a boot server.
-	// The 255 is the tag that ends the list of pxe options.
-	resp.UpdateOption(dhcpv4.OptGeneric(dhcpv4.OptionVendorSpecificInformation, []byte{6, 1, 8, 255}))
-	obj.init.Logf("sending a proxy offer with nbp %s to bios MAC %s", nbp.file4(req), req.ClientHWAddr)
+	resp.ServerIPAddr = serverID.To4() // where to send the boot request
+	obj.init.Logf("sending a proxy offer to MAC %s", req.ClientHWAddr)
 
 	return resp, true
 }
@@ -1678,8 +1654,8 @@ type DHCPHostRes struct {
 
 	// Proxy should be true if this host gets its lease from another dhcp
 	// server, and we should only send it the network boot program, in the
-	// way that a standard proxy dhcp server does. A legacy bios client can
-	// only be served this way if the IP field is not set.
+	// way that a standard proxy dhcp server does. Legacy bios clients can't
+	// be served this way.
 	Proxy bool `lang:"proxy" yaml:"proxy"`
 
 	ipv4Addr net.IP // XXX: port to netip.Addr, nil for a proxy without IP
@@ -3041,9 +3017,9 @@ func isIPXE4(req *dhcpv4.DHCPv4) bool {
 }
 
 // dhcpSeenDiscover4 returns the note for a DISCOVER from a pxe client, with the
-// response that our handlers made for it, if any. A proxy offer to a uefi
-// client doesn't decide whether we answered it, since that client only gets its
-// network boot program once it asks us for it on the pxe boot server port.
+// response that our handlers made for it, if any. A proxy offer doesn't decide
+// whether we answered it, since the client only gets its network boot program
+// once it asks us for it on the pxe boot server port.
 func dhcpSeenDiscover4(req, resp *dhcpv4.DHCPv4, stop bool) *dhcp.Note {
 	arch, bios := dhcpSeenArch4(req)
 	n := &dhcp.Note{

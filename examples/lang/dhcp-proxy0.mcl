@@ -8,12 +8,11 @@
 # A uefi client gets an offer from us without any boot file in it, and once it
 # has its lease from the other server, it asks us for one on port 4011. That's
 # when we know its ip, so that's when we decide what to send it, if anything. A
-# legacy bios client never asks on that port, so it can only be served by a
-# proxy dhcp:host without an ip, and then it gets its nbp right away.
+# legacy bios client ignores an offer like this, so it can't be served this way.
 
 $iface = "eth0" # replace with your interface on the existing network
 $addr = "192.168.1.10" # the static ip of this machine on that network
-$root = "/srv/tftp/" # put shimx64.efi, grubx64.efi, pxelinux.0 and so on here
+$root = "/srv/tftp/" # put shimx64.efi, grubx64.efi and so on here
 
 file $root {
 	state => $const.res.file.state.exists,
@@ -63,14 +62,6 @@ dhcp:host "uefi1" {
 dhcp:host "uefi2" {
 	mac => "00:11:22:33:44:66", # replace with your own!
 	ip => "192.168.1.42/24", # the suffix is ignored in proxy mode
-	proxy => true,
-}
-
-# A legacy bios machine never asks us on port 4011, so there's no way to check
-# its ip, which is why a proxy host for one must not have an ip set.
-dhcp:host "bios1" {
-	mac => "00:11:22:33:44:77", # replace with your own!
-	nbp => "tftp://${addr}/pxelinux.0", # overrides the server's default
 	proxy => true,
 }
 

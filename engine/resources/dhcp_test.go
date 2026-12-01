@@ -363,7 +363,7 @@ func TestDHCPProxy(t *testing.T) {
 	}
 
 	host := &DHCPHostRes{Mac: "de:ad:be:ef:00:01", IP: "198.51.100.42/24", Proxy: true}
-	bios := &DHCPHostRes{Mac: "de:ad:be:ef:00:02", Proxy: true} // no ip to check
+	anyip := &DHCPHostRes{Mac: "de:ad:be:ef:00:02", Proxy: true} // no ip to check
 	full := &DHCPHostRes{Mac: "de:ad:be:ef:00:03", IP: "192.0.2.3/24"}
 	blocked := "de:ad:be:ef:00:05"
 	rng := &DHCPRangeRes{
@@ -371,7 +371,7 @@ func TestDHCPProxy(t *testing.T) {
 		Proxy:    true,
 		Excluded: []string{blocked, host.Mac},
 	}
-	server, err := newServer(host, bios, full, rng)
+	server, err := newServer(host, anyip, full, rng)
 	if err != nil {
 		t.Fatalf("func Init: %v", err)
 	}
@@ -399,7 +399,6 @@ func TestDHCPProxy(t *testing.T) {
 		return server.proxyOfferHandler4(req, resp)
 	}
 	uefi := "PXEClient:Arch:00007:UNDI:003016"
-	legacy := "PXEClient:Arch:00000:UNDI:002001"
 
 	// A regular host is left for the lease handlers.
 	if _, stop := offer(discover(full.Mac, uefi, iana.EFI_X86_64)); stop {
@@ -439,18 +438,6 @@ func TestDHCPProxy(t *testing.T) {
 		t.Errorf("excluded client got a proxy offer")
 	}
 
-	// A bios client gets the nbp right away, so it must have no ip to check.
-	if resp, stop := offer(discover(unknown, legacy, iana.INTEL_X86PC)); !stop || resp != nil {
-		t.Fatalf("bios client in a proxy range got an offer")
-	}
-	if resp, stop := offer(discover(host.Mac, legacy, iana.INTEL_X86PC)); !stop || resp != nil {
-		t.Fatalf("bios host with an ip got an offer")
-	}
-	resp, _ = offer(discover(bios.Mac, legacy, iana.INTEL_X86PC))
-	if resp == nil || resp.BootFileName != "/uefi/shim.efi" || !resp.Options.Has(dhcpv4.OptionVendorSpecificInformation) {
-		t.Fatalf("bad bios proxy offer: %v", resp)
-	}
-
 	// On the pxe boot server port, we know the ip of the client.
 	for _, x := range []struct {
 		mac string
@@ -459,7 +446,7 @@ func TestDHCPProxy(t *testing.T) {
 	}{
 		{host.Mac, "198.51.100.42", true},
 		{host.Mac, "198.51.100.43", false}, // in the range, but not ours
-		{bios.Mac, "203.0.113.7", true},
+		{anyip.Mac, "203.0.113.7", true},
 		{full.Mac, "192.0.2.3", false},
 		{unknown, "198.51.100.7", true},
 		{unknown, "203.0.113.7", false},
@@ -859,7 +846,7 @@ func TestDHCPSeen(t *testing.T) {
 	exp := map[string]dhcp.Seen{
 		full.Mac: {Arch: "x86_64", Answered: true, IP: "192.0.2.3"},
 		host.Mac: {Arch: "aarch64", Answered: true, IP: "198.51.100.42"},
-		bios.Mac: {Arch: "x86_64", BIOS: true, Answered: true},
+		bios.Mac: {Arch: "x86_64", BIOS: true}, // it ignores our proxy offer
 		unknown:  {Arch: "x86_64"},
 	}
 	timeout := time.After(10 * time.Second)

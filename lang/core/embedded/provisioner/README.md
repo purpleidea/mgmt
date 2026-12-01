@@ -138,6 +138,12 @@ need `--ip`, since the host tells us its ip once it's installed.
 * `--proxy=false` runs our own dhcp server on a private network, instead of
 using proxy dhcp on the network that you already have.
 * `--handoff-module-path DIR` is the module path that your module imports from.
+* `--prefix DIR` is where the tool keeps its state, such as the inventory, and
+the records of the hosts that it installed, so that it still has them when it
+starts again. By default, that's `/var/lib/mgmt/provisioner/` as root, or
+`~/.local/share/mgmt/provisioner/` otherwise. Use `--tmp-prefix` to start from
+nothing each time instead. The `--cache-prefix` is different, since it only has
+what can be downloaded again, so it can be deleted.
 * `--handoff-hostname NAME` sets the hostname of the host. With `--mac`, it's
 also its name, instead of `mgmt0`. The child always uses its name as its
 hostname in the cluster, since that must be unique, and without `--mac`, every
@@ -160,7 +166,8 @@ keeps on running, such as an mgmt service that joins another cluster.
 store, since the host is now on its own. It remembers that the host is done,
 until that's cleared with the `clear` param of the `remote` resource. So if you
 reinstall that host while the tool is still running, your code won't run on it
-again.
+again. The next time that you run the tool, it's installed again, and it gets
+the handoff again.
 * The name that your `host` class gets is the name of the `remote` resource that
 started the child, which `remote.name()` also returns.
 

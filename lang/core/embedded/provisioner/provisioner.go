@@ -351,10 +351,18 @@ func (obj *provisioner) Customize(a interface{}) (*cli.RunArgs, error) {
 	}
 	//localArgs := *obj.localArgs // optional
 
-	// We always run mgmt with a tmp prefix, so its own prefix can't be set.
-	// Without this, it would only fail later with a confusing error.
-	if libConfig.Prefix != nil {
-		return nil, fmt.Errorf("--prefix (or MGMT_PREFIX) can't be used, did you mean --cache-prefix?")
+	// We keep our state in a prefix of our own, eg: the inventory, and the
+	// records of the hosts, so that we still have them when we start again.
+	// That's what --prefix sets, and --tmp-prefix is a new one each time.
+	if libConfig.Prefix == nil && !libConfig.TmpPrefix {
+		p, err := obj.statePrefix()
+		if err != nil {
+			return nil, err
+		}
+		libConfig.Prefix = &p
+	}
+	if p := libConfig.Prefix; p != nil {
+		obj.init.Logf("state prefix: %s", *p)
 	}
 
 	// Add custom defaults, and improve some as well.
@@ -757,12 +765,43 @@ func (obj *provisioner) Customize(a interface{}) (*cli.RunArgs, error) {
 	//runArgs.RunLang.UnifyOptimizations = []string{
 	//	fastsolver.TODO,
 	//}
-	libConfig.TmpPrefix = true
 	libConfig.NoAutoGroup = false // required
 	libConfig.NoPgp = true
 
 	runArgs.Config = libConfig // store any changes we made
 	return runArgs, nil
+}
+
+// statePrefix returns the dir that we keep our state in, by default. Under
+// systemd, that's its StateDirectory, the same as for mgmt. Otherwise it's in
+// /var/lib/ for root, which is the usual case, since we usually run with sudo,
+// or in XDG_DATA_HOME, eg: ~/.local/share/, since it's data that someone made,
+// eg: the inventory, and which they wouldn't want to lose. It ends in a slash.
+func (obj *provisioner) statePrefix() (string, error) {
+	if dir := os.Getenv("STATE_DIRECTORY"); dir != "" {
+		return strings.TrimSuffix(dir, "/") + "/", nil
+	}
+	user, err := user.Current()
+	if err != nil {
+		return "", errwrap.Wrapf(err, "can't get current user")
+	}
+	sub := fmt.Sprintf("%s/%s/", obj.init.Data.Program, ModuleName) // eg: mgmt/provisioner/
+	if user.Uid == "0" {
+		return "/var/lib/" + sub, nil
+	}
+	// The xdg spec says to ignore a relative path, and that the default is
+	// ~/.local/share/ when it's not set.
+	xdg := os.Getenv("XDG_DATA_HOME")
+	if !strings.HasPrefix(xdg, "/") {
+		xdg = ""
+	}
+	if xdg == "" && user.HomeDir != "" {
+		xdg = user.HomeDir + "/.local/share/"
+	}
+	if xdg == "" {
+		return "", fmt.Errorf("can't pick a default --prefix, so specify one")
+	}
+	return strings.TrimSuffix(xdg, "/") + "/" + sub, nil
 }
 
 // checkProxy validates the proxy dhcp args. They're for an existing network, so

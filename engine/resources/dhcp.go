@@ -47,6 +47,7 @@ import (
 	"github.com/purpleidea/mgmt/engine"
 	"github.com/purpleidea/mgmt/engine/resources/dhcp"
 	"github.com/purpleidea/mgmt/engine/traits"
+	engineUtil "github.com/purpleidea/mgmt/engine/util"
 	"github.com/purpleidea/mgmt/util"
 	"github.com/purpleidea/mgmt/util/errwrap"
 
@@ -104,7 +105,8 @@ const (
 // by mac address, with when we first and last saw it, what it boots, whether we
 // answered it, and its ip, if we know it. It's bounded, since anyone on the
 // network can send us any mac, and we forget a client once we haven't seen it
-// for SeenTTL seconds.
+// for SeenTTL seconds. They can also be kept in a SeenStore, eg: in etcd, for
+// code which would rather read them from there.
 //
 // This server is not meant as a featureful replacement for the venerable dhcpd,
 // but rather as a simple, dynamic, integrated alternative for bootstrapping new
@@ -183,8 +185,17 @@ type DHCPServerRes struct {
 	// then we never forget one, unless there are too many.
 	SeenTTL *uint64 `lang:"seen_ttl" yaml:"seen_ttl"`
 
+	// SeenStore is another store to keep the pxe clients that we've seen in
+	// too, eg: etcd:///provisioner_seen, so that the rest of the cluster
+	// can see them. It's a store handle, the same as the json:edit resource
+	// takes, and it gets the same JSON object, by mac address. Other dhcp
+	// servers can share it. If it's empty, then they're only in the Local
+	// value.
+	SeenStore string `lang:"seen_store" yaml:"seen_store"`
+
 	// These private fields are ordered in the handler order, the above
 	// public fields are ordered in the human logical order.
+	seenStore   *engineUtil.JSONStore // nil if there's no SeenStore
 	leaseTime   time.Duration
 	sidMutex    *sync.Mutex // guards the serverID field
 	serverID    net.IP      // can be nil
@@ -433,12 +444,26 @@ func (obj *DHCPServerRes) Validate() error {
 		return err
 	}
 
+	if obj.SeenStore != "" {
+		if _, err := engineUtil.ParseJSONStore(obj.SeenStore); err != nil {
+			return errwrap.Wrapf(err, "invalid SeenStore")
+		}
+	}
+
 	return nil
 }
 
 // Init runs some startup code for this resource.
 func (obj *DHCPServerRes) Init(init *engine.Init) error {
 	obj.init = init // save for later
+
+	obj.seenStore = nil
+	if obj.SeenStore != "" {
+		var err error
+		if obj.seenStore, err = engineUtil.ParseJSONStore(obj.SeenStore); err != nil {
+			return errwrap.Wrapf(err, "invalid SeenStore")
+		}
+	}
 
 	// NOTE: If we don't Init anything that's autogrouped, then it won't
 	// even get an Init call on it.
@@ -704,7 +729,7 @@ func (obj *DHCPServerRes) Watch(ctx context.Context) error {
 	// ctx is done.
 	var seen *dhcp.Recorder // nil records nothing
 	if obj.init.Local != nil {
-		seen = dhcp.NewRecorder(obj.init, obj.seenTTL())
+		seen = dhcp.NewRecorder(obj.init, obj.seenTTL(), obj.seenStore)
 	}
 	seenCtx, seenCancel := context.WithCancel(ctx)
 	defer seenCancel()
@@ -932,6 +957,9 @@ func (obj *DHCPServerRes) Cmp(r engine.Res) error {
 	if obj.SeenTTL != nil && res.SeenTTL != nil && *obj.SeenTTL != *res.SeenTTL {
 		return fmt.Errorf("the contents of SeenTTL differ")
 	}
+	if obj.SeenStore != res.SeenStore {
+		return fmt.Errorf("the SeenStore differs")
+	}
 
 	return nil
 }
@@ -972,6 +1000,7 @@ func (obj *DHCPServerRes) Copy() engine.CopyableRes {
 		NBP:       obj.NBP,
 		IPXE:      obj.IPXE,
 		SeenTTL:   seenTTL,
+		SeenStore: obj.SeenStore,
 	}
 }
 

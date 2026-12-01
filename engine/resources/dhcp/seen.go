@@ -167,16 +167,18 @@ func (obj *Note) update(before *Seen) *Seen {
 }
 
 // NewRecorder returns a Recorder that forgets a client once it's this old, or
-// never, if it's zero.
-func NewRecorder(init *engine.Init, ttl time.Duration) *Recorder {
+// never, if it's zero. If the store isn't nil, then it also keeps the clients
+// in it.
+func NewRecorder(init *engine.Init, ttl time.Duration, store *engineUtil.JSONStore) *Recorder {
 	return &Recorder{
 		init: init,
 		local: &engineUtil.JSONStore{
 			Scheme:   engineUtil.JSONStoreSchemeLocal,
 			Location: SeenKey,
 		},
-		ttl: ttl,
-		now: time.Now,
+		store: store,
+		ttl:   ttl,
+		now:   time.Now,
 
 		mutex:   &sync.Mutex{},
 		pending: make(map[string]*Note),
@@ -190,10 +192,19 @@ func NewRecorder(init *engine.Init, ttl time.Duration) *Recorder {
 // dhcp:server does. A client is only stored again once it changes, or once its
 // last time is SeenRefresh old, and the ones that are older than the ttl are
 // forgotten.
+//
+// It can also keep them in another store, eg: in etcd, so that the rest of the
+// cluster can see them. It puts every client that it has into it whenever they
+// change, and once when it starts, so the store catches up with what it missed.
+// Other dhcp servers can share that store, since a client there is never
+// replaced by an older one of ours, and the same ones are forgotten there too.
+// When the ttl is enabled, it also checks the shared store for expired clients
+// periodically, even if its own clients haven't changed.
 type Recorder struct {
 	init  *engine.Init
 	local *engineUtil.JSONStore
-	ttl   time.Duration // zero means we never forget a client
+	store *engineUtil.JSONStore // the other store, or nil
+	ttl   time.Duration         // zero means we never forget a client
 	now   func() time.Time
 
 	mutex   *sync.Mutex
@@ -201,8 +212,9 @@ type Recorder struct {
 	wake    chan struct{}    // has room for one
 
 	// These are only used by Run.
-	cache map[string]*Seen // what's in the Local value, or nil
-	retry time.Time        // when we can write after an error
+	cache      map[string]*Seen // what's in the Local value, or nil
+	sharedSync time.Time        // last shared check, or zero if changes are pending
+	retry      time.Time        // when we can write after an error
 }
 
 // Note adds what a packet told us about a client, for Run to store. It never
@@ -288,24 +300,38 @@ func (obj *Recorder) write(ctx context.Context) {
 	obj.pending = make(map[string]*Note)
 	obj.mutex.Unlock()
 
-	if seenEqual(seenApply(obj.cache, notes, now, obj.ttl), obj.cache) {
-		return // nothing to store, and nothing to forget
+	if !seenEqual(seenApply(obj.cache, notes, now, obj.ttl), obj.cache) {
+		var result map[string]*Seen
+		if err := obj.local.Edit(ctx, obj.init, func(value *string) (*string, error) {
+			result = seenApply(obj.decode(value), notes, now, obj.ttl)
+			return seenEncode(result)
+		}); err != nil {
+			obj.requeue(notes)
+			obj.fail(now, errwrap.Wrapf(err, "could not store the pxe clients that we've seen"))
+			return
+		}
+		obj.cache = result
+		obj.sharedSync = time.Time{}
 	}
 
-	var result map[string]*Seen
-	if err := obj.local.Edit(ctx, obj.init, func(value *string) (*string, error) {
-		result = seenApply(obj.decode(value), notes, now, obj.ttl)
-		return seenEncode(result)
-	}); err != nil {
-		obj.requeue(notes)
-		obj.fail(now, errwrap.Wrapf(err, "could not store the pxe clients that we've seen"))
+	if obj.store == nil {
 		return
 	}
-	obj.cache = result
+	if !obj.sharedSync.IsZero() && (obj.ttl <= 0 || now.Before(obj.sharedSync.Add(SeenRefresh))) {
+		return
+	}
+	if err := obj.store.Edit(ctx, obj.init, func(value *string) (*string, error) {
+		return seenEncode(seenMerge(obj.decode(value), obj.cache, now, obj.ttl))
+	}); err != nil {
+		obj.fail(now, errwrap.Wrapf(err, "could not store the pxe clients that we've seen in %s", obj.store))
+		return
+	}
+	obj.sharedSync = now
 }
 
 // fail logs an error, and waits for SeenRefresh before the next write. The
-// cache is read again then, since we don't know what got stored.
+// cache is read again then, since we don't know what got stored, and so the
+// other store gets it all again.
 func (obj *Recorder) fail(now time.Time, err error) {
 	if errors.Is(err, context.Canceled) {
 		return // we're shutting down
@@ -313,6 +339,7 @@ func (obj *Recorder) fail(now time.Time, err error) {
 	obj.init.Logf("%v", err)
 	obj.retry = now.Add(SeenRefresh)
 	obj.cache = nil
+	obj.sharedSync = time.Time{}
 }
 
 // decode returns the clients in a stored document. One that's missing is empty,
@@ -355,6 +382,34 @@ func seenApply(doc map[string]*Seen, notes map[string]*Note, now time.Time, ttl 
 		result[mac] = x
 	}
 
+	return seenTidy(result, now, ttl)
+}
+
+// seenMerge returns the clients in another store once ours are added to them,
+// and the ones that are too old, or too many, are forgotten, the same way that
+// seenApply does. A client in that store is only replaced by ours if we saw it
+// more recently, since another dhcp server might share that store. The clients
+// that it's given aren't changed.
+func seenMerge(doc, ours map[string]*Seen, now time.Time, ttl time.Duration) map[string]*Seen {
+	result := make(map[string]*Seen)
+	for mac, x := range doc {
+		if x != nil {
+			result[mac] = x
+		}
+	}
+	for mac, x := range ours {
+		if y, exists := result[mac]; exists && y.Last > x.Last {
+			continue // another server saw it after we did
+		}
+		result[mac] = x
+	}
+	return seenTidy(result, now, ttl)
+}
+
+// seenTidy forgets the clients that are older than the ttl, and then the oldest
+// ones while there are too many. It changes the map that it's given, and
+// returns it.
+func seenTidy(result map[string]*Seen, now time.Time, ttl time.Duration) map[string]*Seen {
 	if ttl > 0 {
 		oldest := now.Add(-ttl).Unix()
 		for mac, x := range result {

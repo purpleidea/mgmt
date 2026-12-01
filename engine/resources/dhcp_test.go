@@ -786,7 +786,7 @@ func TestDHCPSeen(t *testing.T) {
 		t.Fatalf("func Init: %v", err)
 	}
 
-	seen := dhcp.NewRecorder(init, time.Hour)
+	seen := dhcp.NewRecorder(init, time.Hour, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -862,6 +862,31 @@ func TestDHCPSeen(t *testing.T) {
 		case <-time.After(10 * time.Millisecond):
 		case <-timeout:
 			t.Fatalf("got: %+v", got)
+		}
+	}
+}
+
+// TestDHCPServerValidateSeenStore checks that a bad SeenStore is refused.
+func TestDHCPServerValidateSeenStore(t *testing.T) {
+	for _, x := range []struct {
+		store string
+		ok    bool
+	}{
+		{"", true},
+		{"etcd:///provisioner_seen", true},
+		{"local:///dhcp-seen", true},
+		{"/var/lib/mgmt/seen.json", true},
+		{"nope:///seen", false},
+		{"etcd://host/seen", false},
+	} {
+		res := &DHCPServerRes{
+			Address:   "127.0.0.1:6767",
+			Interface: "lo",
+			SeenStore: x.store,
+		}
+		res.SetName("server")
+		if err := res.Validate(); (err == nil) != x.ok {
+			t.Errorf("seen store %q validated as %v: %v", x.store, err == nil, err)
 		}
 	}
 }

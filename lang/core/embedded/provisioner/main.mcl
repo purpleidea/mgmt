@@ -59,6 +59,9 @@ $ipxe_efi_x86_64_default = "https://boot.ipxe.org/x86_64-efi/ipxe.efi"
 $ipxe_efi_aarch64_default = "https://boot.ipxe.org/arm64-efi/ipxe.efi"
 $ipxe_autoexec_filename = "autoexec.ipxe"
 
+# An install token goes into a shell script, so it can only have these chars.
+$token_pattern = "^[A-Za-z0-9._:+-]*$"
+
 # ipxe_efi_filename returns the name of the iPXE UEFI executable that we serve
 # for an architecture. The .efi must be last for it to work!
 func ipxe_efi_filename($arch) {
@@ -320,14 +323,17 @@ class base($config) {
 	# Each host tells us that it's installed with one request, which we
 	# store as a record in this etcd key, under its mac address. It has what
 	# the host sent us: its ip, the public key of its root user, its ssh
-	# host key, and its source. That's the name of the shared config, such
-	# as a range, which installed it, or empty if it had a config of its own
-	# from its mac. The classes which need to know about the hosts such as
-	# the remote handoff, read the records from here, so they're kept if
-	# this provisioner goes away. The runner class can add a name and a
-	# handoff to a record, which a host can't send us. The key must not be
-	# in the provisioner/ namespace, since that's where the runner finds the
-	# hosts that it's been asked to install.
+	# host key, its source, and its token. The source is the name of the
+	# shared config, such as a range, which installed it, or empty if it had
+	# a config of its own from its mac. The token is the one in its config,
+	# if any, which tells one install of it from another. The record of a
+	# host which is installed again is replaced, with what it sends us then.
+	# The classes which need to know about the hosts such as the remote
+	# handoff, read the records from here, so they're kept if this
+	# provisioner goes away. The request class can add a name and a handoff
+	# to a record, which a host can't send us. The key must not be in the
+	# provisioner/ namespace, since that's where the runner finds the hosts
+	# that it's been asked to install.
 	$store_key = $config->store_key <|> "provisioner_hosts"
 	panic($store_key == "", "provisioner:base $store_key is empty")
 	panic(golang_strings.has_prefix($store_key, "provisioner/"), "provisioner:base $store_key can't be in the provisioner/ namespace")
@@ -336,7 +342,7 @@ class base($config) {
 		store => "etcd:///${store_key}",
 		state => "exists",
 		key => "mac",
-		fields => ["ip", "sshkey", "hostkey", "source"],
+		fields => ["ip", "sshkey", "hostkey", "source", "token"],
 	}
 
 	$hosts_st = world.getval($store_key)
@@ -345,7 +351,7 @@ class base($config) {
 	} else {
 		"{}"
 	}
-	$hosts = encoding.decode_json_flexible($hosts_json, "map{str: struct{ip str; sshkey str; hostkey str; source str; name str; handoff str}}") # export this value to parent scope
+	$hosts = encoding.decode_json_flexible($hosts_json, "map{str: struct{ip str; sshkey str; hostkey str; source str; token str; name str; handoff str}}") # export this value to parent scope
 
 	if $ipxe_iso_source != "" { # download it once so we have a copy
 		exec "provisioner-ipxe-iso" {
@@ -977,6 +983,13 @@ class base:host($name, $config) {
 	# should we provision this host by default?
 	$provision_default = $config->provision <|> false # false is safest!
 
+	# The host sends this back to us in its record once it's installed, so
+	# we can tell this install of it from an older one, whose record might
+	# still be there. It goes into a shell script, so it can only have some
+	# chars in it. The request class checks that before it includes us.
+	$token = $config->token <|> ""
+	panic(not regexp.match($token_pattern, $token), "provisioner:host $token can only have letters, digits, and . _ : + -")
+
 	$handoff_type = $config->handoff <|> ""
 	$handoff_exec = $config->handoff_exec <|> ""
 	$handoff_code = $config->handoff_code <|> ""
@@ -1305,6 +1318,7 @@ class base:host($name, $config) {
 		router_ip => $router_ip,
 		mac => $mac,
 		source => $report_source,
+		token => $token,
 		sshkey_path => "${sshkey_path}.pub",
 		hostkey_path => $hostkey_path,
 	})
@@ -1456,6 +1470,7 @@ class base:host($name, $config) {
 		sshkey => "",
 		hostkey => "",
 		source => "",
+		token => "",
 		name => "",
 		handoff => "",
 	}
@@ -1656,17 +1671,19 @@ class base:handoff($config) {
 # found, if any. Anyone with access to our etcd can ask for a host, so we check
 # it too so that a bad one doesn't stop us from installing all of the others. If
 # it has any $problems, then we print them, and we skip it. Once it's installed
-# and it has reported to us, we put its name and its handoff into its record, so
-# that it still has them once the request is gone, and then $installed is true,
-# so that the caller can remove its request. If a host with this name had the
-# remote handoff before, then its done latch is still there, so we clear it
-# before this one has a record, so that it gets the handoff too.
+# and it has reported to us with the token in its config, if it has one, we put
+# its name and its handoff into its record, so that it still has them once the
+# request is gone, and then $installed is true, so that the caller can remove
+# its request. If a host with this name had the remote handoff before, then its
+# done latch is still there, so we clear it before this one has a record, so
+# that it gets the handoff too.
 class base:request($name, $config, $extra) {
 	$mac str = $config->mac <|> ""
 	$ip str = $config->ip <|> ""
 	$uid str = $config->repo <|> ""
 	$handoff str = $config->handoff <|> ""
 	$sshkey str = $config->sshkey <|> ""
+	$token str = $config->token <|> ""
 
 	# A name must only be used by one host, so if a record from another host
 	# has this name, such as an svc host, then we wait until it's gone since
@@ -1676,6 +1693,7 @@ class base:request($name, $config, $extra) {
 		sshkey => "",
 		hostkey => "",
 		source => "",
+		token => "",
 		name => "",
 		handoff => "",
 	}
@@ -1721,13 +1739,20 @@ class base:request($name, $config, $extra) {
 		} else {
 			""
 		},
+		if regexp.match($token_pattern, $token) {
+			""
+		} else {
+			"its token can only have letters, digits, and . _ : + -"
+		},
 	], func($problem) {
 		$problem != ""
 	}), $extra) # export this value to parent scope
 
-	# Once it's installed, it has a record, which is either new, or it
-	# already has our name since we were doing this before.
-	$ours = $record->name == "" or $record->name == $name
+	# Once it's installed, it has a record from this install, which has our
+	# token, and which is either new, or it already has our name since we
+	# were doing this before. Without a token, that's a record without one,
+	# which is what every record was before we had them.
+	$ours = $record->token == $token and ($record->name == "" or $record->name == $name)
 	$installed = len($problems) == 0 and $recorded and $ours # export this value to parent scope
 
 	if len($problems) > 0 {

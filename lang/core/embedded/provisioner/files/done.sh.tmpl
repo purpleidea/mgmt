@@ -5,8 +5,9 @@
 # send the address that we reach it from, and without a mac address of our own
 # in our config, we were installed from a shared one, such as a range, so we
 # send the mac address of the device which has that address, and the name of
-# the config, as our source. As the last command this sets the result, so if it
-# doesn't work, then the install fails.
+# the config, as our source. With a token in our config, we send it too, so that
+# the provisioner can tell this install from an older one. As the last command
+# this sets the result, so if it doesn't work, then the install fails.
 mgmt_route="$(ip -o route get '{{ .Router_ip }}')"
 mgmt_ip="$(echo "${mgmt_route}" | sed -n 's/.* src \([^ ]*\).*/\1/p')"
 {{ if .Mac -}}
@@ -26,5 +27,8 @@ fi
 	--data-urlencode "hostkey=$(cut -d ' ' -f 2 '{{ .Hostkey_path }}')" \
 {{- if .Source }}
 	--data-urlencode 'source={{ .Source }}' \
+{{- end }}
+{{- if .Token }}
+	--data-urlencode 'token={{ .Token }}' \
 {{- end }}
 	-o - '{{ .Url }}'

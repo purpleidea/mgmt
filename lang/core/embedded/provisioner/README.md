@@ -59,13 +59,14 @@ Then from inside that folder, as root, run:
 
 ```bash
 cd sites/example/
-mgmt provisioner --mac 00:11:22:33:44:55 --proxy --handoff-remote handoff/
+mgmt provisioner --mac 00:11:22:33:44:55 --handoff-remote handoff/
 ```
 
-With `--proxy`, the provisioner uses proxy dhcp, so it works on the network that
-you already have. Your own dhcp server still gives the host its ip, and the
-provisioner only sends it what it needs to boot from the network. Leave it out
-to have the provisioner run its own dhcp server instead, on a private network.
+By default, the provisioner uses proxy dhcp, so it works on the network that you
+already have. Your own dhcp server still gives the host its ip, and the
+provisioner only sends it what it needs to boot from the network. Use
+`--proxy=false` to have the provisioner run its own dhcp server instead, on a
+private network.
 
 So that you don't need to remember that, keep it in a `provision.sh` script in
 the same folder, with the settings for your site, and run `sudo ./provision.sh`
@@ -77,7 +78,7 @@ mac="00:11:22:33:44:55" # the host to provision
 
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1 # handoff/ is beside us
 MGMT="${MGMT:-../../mgmt}" # the one that's built in this repo, by default
-exec "$MGMT" provisioner --mac "$mac" --proxy --handoff-remote handoff/ "$@"
+exec "$MGMT" provisioner --mac "$mac" --handoff-remote handoff/ "$@"
 ```
 
 **Warning:** this erases the disk of the host with that mac address, as soon as
@@ -103,20 +104,21 @@ your code there, again, until you run the tool again.
 
 ### Without a mac address
 
-If you leave out `--mac`, then the provisioner installs any host which boots
-from its network, and each one of them gets the remote handoff. They have no
-names of their own, so each is named `mgmt` with its mac address added, such as
-`mgmt-001122334455`, and that's the name your `host` class gets. With `--proxy`,
-that's your existing network, so it only installs the machines in the inventory
-(see below), unless you say which other hosts to install:
+If you leave out `--mac`, then with proxy dhcp, which is the default, the
+provisioner only installs the machines in the inventory. (See below.) To install
+other hosts, say which ones, since that's on the network that you already have.
+Each one of them gets the remote handoff. They have no names of their own, so
+each is named `mgmt` with its mac address added, such as `mgmt-001122334455`,
+and that's the name your `host` class gets:
 
 ```bash
-mgmt provisioner --proxy --proxy-force --handoff-remote handoff/
+mgmt provisioner --proxy-force --handoff-remote handoff/
 ```
 
 **Warning:** this erases the disk of *every* host that boots from the network!
 Use `--proxy-range` instead of `--proxy-force` to limit it to the hosts which
-get an ip in that range from the other dhcp server.
+get an ip in that range from the other dhcp server. With `--proxy=false`, every
+host that boots from the private network of the provisioner is installed.
 
 ### Flags
 
@@ -130,9 +132,11 @@ in the `~/.ssh/` dir of the user that runs it. With `sudo` that's root. It
 defaults to `~/.ssh/id_ed25519.pub` if that exists, so you usually don't need
 it. Use `--ssh-key ''` to not authorize any key.
 * `--mac` picks the one host to install, once each time that the tool runs.
-Without it, every host that boots from the network is installed, or with
-`--proxy`, only the ones in the inventory. (See above.) You don't need `--ip`,
-since the host tells us its ip once it's installed.
+Without it, only the ones in the inventory are installed, or with
+`--proxy=false`, every host that boots from the network. (See above.) You don't
+need `--ip`, since the host tells us its ip once it's installed.
+* `--proxy=false` runs our own dhcp server on a private network, instead of
+using proxy dhcp on the network that you already have.
 * `--handoff-module-path DIR` is the module path that your module imports from.
 * `--handoff-hostname NAME` sets the hostname of the host. With `--mac`, it's
 also its name, instead of `mgmt0`. The child always uses its name as its
@@ -288,8 +292,8 @@ in IPv4 CIDR notation, such as `192.168.42.10/24`. A legacy bios machine needs
 also add a mac to the `ignored` list, which isn't listed as asking to boot.
 
 The `mgmt provisioner` tool always includes it, and with `--handoff-remote`, its
-machines get the remote handoff too. So with `--proxy`, and without `--mac`,
-it only installs the machines that you put in the inventory. In your own code,
+machines get the remote handoff too. So by default, without `--mac`, it only
+installs the machines that you put in the inventory. In your own code,
 include it along with the `base:handoff` class, so that each machine gets the
 remote handoff once it's installed:
 

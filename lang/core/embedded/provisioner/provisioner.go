@@ -120,19 +120,21 @@ type localArgs struct {
 	// address, the ip is optional, and if it's set, then the host is only
 	// provisioned if the other dhcp server gave it that ip. Without a mac
 	// address, we only install the hosts in the inventory, unless you
-	// specify ProxyRange or ProxyForce.
-	Proxy bool `arg:"--proxy" help:"use proxy dhcp with an existing dhcp server" func:"cli_proxy"`
+	// specify ProxyRange or ProxyForce. This is the default, since it's
+	// safe, so use --proxy=false to run our own dhcp server instead, on a
+	// private network.
+	Proxy bool `arg:"--proxy" default:"true" help:"use proxy dhcp with an existing dhcp server, or our own with --proxy=false" func:"cli_proxy"`
 
 	// ProxyRange is the network with cidr that the other dhcp server must
 	// give a uefi host an ip in, for it to be provisioned with proxy dhcp.
 	// This is only used without a mac address.
-	ProxyRange string `arg:"--proxy-range" help:"with --proxy, only provision hosts that get an ip in this network" func:"cli_proxy_range"` // eg: 192.168.1.200/29
+	ProxyRange string `arg:"--proxy-range" help:"with proxy dhcp, only provision hosts that get an ip in this network" func:"cli_proxy_range"` // eg: 192.168.1.200/29
 
 	// ProxyForce allows us to provision any uefi host on the whole existing
 	// network with proxy dhcp. This will erase the disk of every host which
 	// tries to boot from the network, so be careful! This is only used
 	// without a mac address.
-	ProxyForce bool `arg:"--proxy-force" help:"with --proxy, provision any host on the whole network" func:"cli_proxy_force"`
+	ProxyForce bool `arg:"--proxy-force" help:"with proxy dhcp, provision any host on the whole network" func:"cli_proxy_force"`
 
 	// Prefix is a directory to store some provisioner specific state such
 	// as cached distro packages. It can be safely deleted. If you don't
@@ -543,7 +545,7 @@ func (obj *provisioner) Customize(a interface{}) (*cli.RunArgs, error) {
 	// The debian 12 grub doesn't look at our proxy dhcp offer, so it can't
 	// find its config, but it works with ipxe or with debian 13 and newer.
 	if obj.localArgs.Proxy && obj.localArgs.Distro == "debian" && obj.localArgs.Version == "12" && !obj.localArgs.IPXE {
-		return nil, fmt.Errorf("debian 12 needs --ipxe with --proxy, or use a newer debian")
+		return nil, fmt.Errorf("debian 12 needs --ipxe with proxy dhcp, or --proxy=false, or a newer debian")
 	}
 
 	obj.init.Logf("distro uid: %s%s-%s", obj.localArgs.Distro, obj.localArgs.Version, obj.localArgs.Arch)
@@ -770,13 +772,13 @@ func (obj *provisioner) checkProxy(existing bool) error {
 	args := obj.localArgs
 	if !args.Proxy {
 		if args.ProxyRange != "" || args.ProxyForce {
-			return fmt.Errorf("--proxy-range and --proxy-force need --proxy")
+			return fmt.Errorf("--proxy-range and --proxy-force can't be used with --proxy=false")
 		}
 		return nil
 	}
 
 	if !existing {
-		return fmt.Errorf("--network must be empty with --proxy")
+		return fmt.Errorf("--network needs --proxy=false, since proxy dhcp uses the network that you already have")
 	}
 	if args.ProxyRange != "" && args.ProxyForce {
 		return fmt.Errorf("--proxy-range and --proxy-force can't be used together")
@@ -789,7 +791,7 @@ func (obj *provisioner) checkProxy(existing bool) error {
 		// A bios host never asks us for its nbp once it has its lease,
 		// so we could never check its ip, and it would never boot.
 		if args.Bios && *args.IP != "" {
-			return fmt.Errorf("--ip can't be used for a --bios host with --proxy")
+			return fmt.Errorf("--ip can't be used for a --bios host with proxy dhcp")
 		}
 		obj.init.Logf("proxy: host %s", args.Mac.String())
 		return nil
@@ -802,7 +804,7 @@ func (obj *provisioner) checkProxy(existing bool) error {
 		return nil
 	}
 	if args.Bios {
-		return fmt.Errorf("--bios hosts can't be provisioned with --proxy without --mac")
+		return fmt.Errorf("--bios hosts can't be provisioned with proxy dhcp without --mac")
 	}
 	if args.ProxyRange == "" {
 		obj.init.Logf("proxy: any uefi host on the network of %s (forced)", *args.Interface)

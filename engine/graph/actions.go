@@ -978,15 +978,23 @@ Loop:
 			// we've got an error...
 			delay = res.MetaParams().Delay
 
+			// Each error is logged, since otherwise, one that keeps
+			// on failing eg: with infinite retries, never says why.
 			if metas.CheckApplyRetry < 0 { // infinite retries
+				state.init.Logf(
+					"retrying CheckApply after %.4f seconds: %s",
+					float64(delay)/1000,
+					engineUtil.CleanError(err),
+				)
 				continue
 			}
 			if metas.CheckApplyRetry > 0 { // don't decrement past 0
 				metas.CheckApplyRetry--
 				state.init.Logf(
-					"retrying CheckApply after %.4f seconds (%d left)",
+					"retrying CheckApply after %.4f seconds (%d left): %s",
 					float64(delay)/1000,
 					metas.CheckApplyRetry,
+					engineUtil.CleanError(err),
 				)
 				continue
 			}

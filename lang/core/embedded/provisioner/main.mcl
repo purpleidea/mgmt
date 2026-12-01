@@ -44,6 +44,7 @@ import "map"
 import "net"
 import "os"
 import "regexp"
+import "res/dhcp"
 import "res/remote"
 import "sys"
 import "world"
@@ -352,6 +353,24 @@ class base($config) {
 		"{}"
 	}
 	$hosts = encoding.decode_json_flexible($hosts_json, "map{str: struct{ip str; sshkey str; hostkey str; source str; token str; name str; handoff str}}") # export this value to parent scope
+
+	# Each host that the install class installs has a latch in this etcd
+	# key, under its name, so that it's only installed once for each token.
+	# The key must not be in the provisioner/ namespace either.
+	$installs_key = $config->installs_key <|> "provisioner_installs"
+	panic($installs_key == "", "provisioner:base $installs_key is empty")
+	panic(golang_strings.has_prefix($installs_key, "provisioner/"), "provisioner:base $installs_key can't be in the provisioner/ namespace")
+
+	$installs_st = world.getval($installs_key)
+	$installs_json = if $installs_st->exists {
+		$installs_st->value
+	} else {
+		"{}"
+	}
+	$installs = encoding.decode_json_flexible($installs_json, "map{str: struct{token str; seen int; done bool}}") # export this value to parent scope
+
+	# These are the pxe clients that our dhcp server has seen, by mac.
+	$seen = dhcp.seen() # export this value to parent scope
 
 	if $ipxe_iso_source != "" { # download it once so we have a copy
 		exec "provisioner-ipxe-iso" {
@@ -1787,6 +1806,72 @@ class base:request($name, $config, $extra) {
 				remote => "ssh://root@${name}:22", # this must be valid, but it's unused
 				clear => true,
 			}
+		}
+	}
+}
+
+# The install class installs a host once for each token that's in its $config,
+# with the request class, under its $name. To install it again, give it a new
+# token. It has a latch in our installs key under its name, with its token,
+# whether it's done, and the last time that our dhcp server had seen its mac
+# when it was asked for, so that we can tell when it boots from the network
+# after that. It's $armed until its record has its token, and then its latch is
+# done, so it isn't installed again the next time that it boots from the
+# network, even once its record is gone. An empty token never installs anything.
+# The $extra problems are passed on to the request class.
+class base:install($name, $config, $extra) {
+	$token str = $config->token <|> ""
+	$mac str = $config->mac <|> ""
+
+	$no_latch = struct{
+		token => "",
+		seen => 0,
+		done => false,
+	}
+	$latch = $installs[$name] <|> $no_latch # export this value to parent scope
+	$no_seen = struct{
+		first => 0,
+		last => 0,
+		arch => "",
+		bios => false,
+		ipxe => false,
+		answered => false,
+		ip => "",
+	}
+	$last = ($seen[$mac] <|> $no_seen)->last
+	$armed = $token != "" and not ($latch->token == $token and $latch->done) # export this value to parent scope
+
+	# A new token gets a new latch. This only exists until the latch has it,
+	# so it's written once, with the last time that it was seen right then.
+	if $token != "" and $latch->token != $token {
+		json:edit "provisioner-install-${name}" {
+			store => "etcd:///${installs_key}",
+			edits => [
+				".[" + encoding.encode_json($name) + "] = " + encoding.encode_json(struct{
+					token => $token,
+					seen => $last,
+					done => false,
+				}),
+			],
+		}
+	}
+
+	if $armed {
+		include request($name, $config, $extra) as req
+
+		# We only mark it done once its latch has this token, so that
+		# the new latch can't replace it.
+		if $req.installed and $latch->token == $token {
+			json:edit "provisioner-installed-${name}" {
+				store => "etcd:///${installs_key}",
+				edits => [
+					".[" + encoding.encode_json($name) + "].done = true",
+				],
+			}
+
+			# Once it's done, the request class is gone, so its
+			# record must have its name and its handoff first.
+			Json:Edit["provisioner-request-${name}"] -> Json:Edit["provisioner-installed-${name}"]
 		}
 	}
 }

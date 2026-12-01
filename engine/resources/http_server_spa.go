@@ -49,6 +49,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -960,8 +961,7 @@ func (obj *HTTPServerSPARes) serveFile(w http.ResponseWriter, req *http.Request,
 
 	w.Header().Add("Vary", "Accept-Encoding")
 	if httpServerSPAAcceptsGzip(req) {
-		//nolint:gosec // G703: p is the Wasm param, or SecureJoin made it in Root
-		if gz, err := os.Open(p + ".gz"); err == nil {
+		if gz, err := obj.openGzip(p); err == nil {
 			defer gz.Close() // ignore error
 			if gzInfo, err := gz.Stat(); err == nil && !gzInfo.IsDir() && !gzInfo.ModTime().Before(info.ModTime()) {
 				w.Header().Set("Content-Encoding", "gzip")
@@ -971,6 +971,19 @@ func (obj *HTTPServerSPARes) serveFile(w http.ResponseWriter, req *http.Request,
 		}
 	}
 	http.ServeContent(w, req, name, info.ModTime(), f)
+}
+
+// openGzip opens a sidecar next to the resolved asset. In static mode the
+// sidecar's own symlinks must also stay within the root.
+func (obj *HTTPServerSPARes) openGzip(p string) (*os.File, error) {
+	if obj.Root == "" { // wasm mode
+		return os.Open(obj.Wasm + ".gz")
+	}
+	rel, err := filepath.Rel(obj.Root, p)
+	if err != nil {
+		return nil, err
+	}
+	return os.OpenInRoot(obj.Root, rel+".gz")
 }
 
 // httpServerSPAStore is one of the stores of an http:server:spa resource.

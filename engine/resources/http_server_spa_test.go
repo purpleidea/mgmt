@@ -34,6 +34,7 @@ package resources
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -586,5 +587,89 @@ func TestHTTPServerSPACheckWasm(t *testing.T) {
 		if err := httpServerSPACheckWasm(filepath.Join(dir, "builtin.wasm")); err != nil {
 			t.Errorf("the builtin wasm: %v", err)
 		}
+	}
+}
+
+// TestHTTPServerSPAGzipRoot checks that gzip fallbacks respect the static root.
+func TestHTTPServerSPAGzipRoot(t *testing.T) {
+	root := t.TempDir()
+	const plain = "plain test asset"
+	const compressed = "compressed test asset"
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := io.WriteString(zw, compressed); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "asset.js.gz")
+	if err := os.WriteFile(outside, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inside := filepath.Join(root, "asset.js.gz")
+	if err := os.WriteFile(inside, buf.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ts := newTestSPA(t, "127.0.0.1:0", &HTTPServerSPARes{Root: root + "/"})
+	c := &http.Client{Timeout: 10 * time.Second}
+	defer c.CloseIdleConnections()
+
+	tests := []struct {
+		name     string
+		sidecar  string
+		encoding string
+		body     string
+	}{
+		{"inside", filepath.Base(inside), "gzip", compressed},
+		{"outside", outside, "", plain},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			name := tc.name + ".js"
+			file := filepath.Join(root, name)
+			if err := os.WriteFile(file, []byte(plain), 0600); err != nil {
+				t.Fatal(err)
+			}
+			older := time.Unix(1, 0)
+			if err := os.Chtimes(file, older, older); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(tc.sidecar, file+".gz"); err != nil {
+				t.Fatal(err)
+			}
+			req, err := http.NewRequest(http.MethodGet, ts.url+name, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Accept-Encoding", "gzip")
+			resp, err := c.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("unexpected status: %d", resp.StatusCode)
+			}
+			if encoding := resp.Header.Get("Content-Encoding"); encoding != tc.encoding {
+				t.Fatalf("bad Content-Encoding = %q, want %q", encoding, tc.encoding)
+			}
+			body := io.Reader(resp.Body)
+			if tc.encoding == "gzip" {
+				zr, err := gzip.NewReader(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer zr.Close()
+				body = zr
+			}
+			got, err := io.ReadAll(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != tc.body {
+				t.Errorf("body = %q, want %q", got, tc.body)
+			}
+		})
 	}
 }

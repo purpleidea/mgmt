@@ -215,6 +215,25 @@ echo .
 {{ end -}}
 
 #
+#	selinux
+#
+# Since fedora 45, each ssh session runs in its own sshd_session_t selinux
+# domain, which can't bind an unreserved port, so a remote port forward is
+# denied, which is how the child of our remote handoff reaches our etcd. This
+# allows it. An older policy doesn't have that domain, and doesn't need this so
+# semodule refuses it there, which is logged, but it isn't an error.
+%post --interpreter=/bin/bash --log /root/post_selinux.log
+dir=$(mktemp -d)
+echo '(allow sshd_session_t unreserved_port_t (tcp_socket (name_bind)))' > "${dir}/mgmt_sshd_forward.cil"
+if semodule -i "${dir}/mgmt_sshd_forward.cil"; then
+	echo "installed mgmt_sshd_forward, so that sshd allows a remote port forward"
+else
+	echo "skipped mgmt_sshd_forward, eg: this policy has no sshd_session_t"
+fi
+rm -rf "${dir}"
+%end
+
+#
 #	post
 #
 %post --log /root/post_ks.log --erroronfail

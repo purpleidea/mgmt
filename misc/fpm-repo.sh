@@ -248,7 +248,11 @@ for dv in "${!map_distro_version[@]}"; do
 			}
 
 			if [ "$type" = "rpm" ]; then
-				rpmsign --addsign "${output}"
+				rpmsign --addsign "${output}" || {
+					status=$?
+					rm -f -- "${output}"
+					exit "$status"
+				}
 			fi
 		done
 	done

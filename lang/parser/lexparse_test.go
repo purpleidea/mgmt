@@ -123,6 +123,73 @@ func TestLexParse0(t *testing.T) {
 		})
 	}
 	{
+		// A string which ends with an escaped backslash must end at its
+		// own closing quote, and not read that quote as being escaped
+		// and then run on to the next quote later in the code.
+		//
+		// NOTE: The parser keeps the raw text between the quotes, so
+		// the escapes are still there in these expected values, eg: $a
+		// is two backslashes here. Interpolation is what turns each \\
+		// into a single \ later on, which is checked by the txtar test
+		// named lexer-string-escaped-backslash.txtar instead, not here!
+		testCases = append(testCases, test{
+			name: "strings ending in an escaped backslash",
+			code: `
+			$a = "\\"
+			$b = "x\\"
+			$c = "\\\\"
+			$d = "\\\""
+			$e = "y"
+			`,
+			fail: false,
+			exp: &ast.StmtProg{
+				Body: []interfaces.Stmt{
+					&ast.StmtBind{
+						Ident: "a",
+						Value: &ast.ExprStr{V: `\\`},
+					},
+					&ast.StmtBind{
+						Ident: "b",
+						Value: &ast.ExprStr{V: `x\\`},
+					},
+					&ast.StmtBind{
+						Ident: "c",
+						Value: &ast.ExprStr{V: `\\\\`},
+					},
+					&ast.StmtBind{
+						Ident: "d",
+						Value: &ast.ExprStr{V: `\\\"`},
+					},
+					&ast.StmtBind{
+						Ident: "e",
+						Value: &ast.ExprStr{V: `y`},
+					},
+				},
+			},
+		})
+	}
+	{
+		// As above, the expected values are the raw text, with escapes.
+		testCases = append(testCases, test{
+			name: "escaped backslash before a quote on the same line",
+			code: `$l = ["\\", "x"]`,
+			fail: false,
+			exp: &ast.StmtProg{
+				Body: []interfaces.Stmt{
+					&ast.StmtBind{
+						Ident: "l",
+						Value: &ast.ExprList{
+							Elements: []interfaces.Expr{
+								&ast.ExprStr{V: `\\`},
+								&ast.ExprStr{V: `x`},
+							},
+						},
+					},
+				},
+			},
+		})
+	}
+	{
 		testCases = append(testCases, test{
 			name: "int overflow",
 			code: `

@@ -1,0 +1,34 @@
+-- main.mcl --
+# Strings which end with an escaped backslash must end at their own closing
+# quote, and not read that quote as being escaped, and then run on to the next
+# quote later in the code.
+#
+# NOTE: Once interpolated, each \\ is a single backslash, so the values here
+# are: $a is \ and $b is x\ and $c is \\ and $d is \" in the end. The OUTPUT
+# shows each value quoted the way golang does, which escapes them all again,
+# so for example str("\\") is the single backslash of $a.
+$a = "\\"
+$b = "x\\"
+$c = "\\\\"
+$d = "\\\""
+test "t1" {
+	stringptr => $a,
+}
+test "t2" {
+	stringptr => $b,
+}
+test "t3" {
+	stringptr => $c,
+}
+test "t4" {
+	stringptr => $d,
+}
+-- OUTPUT --
+Vertex: const: str("\\")
+Vertex: const: str("\\\"")
+Vertex: const: str("\\\\")
+Vertex: const: str("t1")
+Vertex: const: str("t2")
+Vertex: const: str("t3")
+Vertex: const: str("t4")
+Vertex: const: str("x\\")

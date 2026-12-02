@@ -290,7 +290,8 @@ if $MASTER; then
 	REMOTE_PATH="${REMOTE_PATH}master/"
 fi
 if [ "${USERNAME}" = "" ]; then
-	echo "empty username, can't rsync"
+	echo "empty username, can't rsync" >&2
+	exit 1
 fi
 
 rsync -avzSH --progress --delete ${OUT}/ ${SERVER}:${REMOTE_PATH}

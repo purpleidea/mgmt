@@ -116,8 +116,9 @@ declare -A map_distrotype=(
 )
 
 declare -A map_distro_version=(
-	["fedora-42"]="libvirt-devel augeas-devel PackageKit"
 	["fedora-43"]="libvirt-devel augeas-devel PackageKit"
+	["fedora-44"]="libvirt-devel augeas-devel PackageKit"
+	["fedora-45"]="libvirt-devel augeas-devel PackageKit"
 	["debian-13"]="libvirt-dev libaugeas-dev packagekit"
 )
 

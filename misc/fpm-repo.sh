@@ -271,7 +271,7 @@ for dv in "${!map_distro_version[@]}"; do
 		if [ "$type" = "rpm" ]; then
 			echo "createrepo ${type} ${outdir}"
 			# TODO: use --deltas ?
-			createrepo_c --quiet --update "${outdir}"
+			createrepo_c --quiet --update "${outdir}" || exit $?
 		fi
 		if [ "$type" = "deb" ]; then
 			cd ${outdir} > /dev/null

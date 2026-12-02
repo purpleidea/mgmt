@@ -49,7 +49,6 @@ const (
 	ErrLexerUnrecognized      = util.Error("unrecognized")
 	ErrLexerUnrecognizedCR    = util.Error("unrecognized carriage return")
 	ErrLexerInvalidIdentifier = util.Error("invalid identifier")
-	ErrLexerStringBadEscaping = util.Error("string: bad escaping")
 	ErrLexerIntegerOverflow   = util.Error("integer: overflow")
 	ErrLexerFloatOverflow     = util.Error("float: overflow")
 	ErrParseError             = util.Error("parser")

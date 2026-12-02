@@ -241,8 +241,11 @@ for dv in "${!map_distro_version[@]}"; do
 			${sign} \
 			${depends} \
 			"misc/mgmt.service"="/usr/lib/systemd/system/mgmt.service" \
-			"${input}"="$PREFIX/mgmt" \
-			|| rm "${output}" # if it fails, remove it...
+			"${input}"="$PREFIX/mgmt" || {
+				status=$?
+				rm -f -- "${output}"
+				exit "$status"
+			}
 
 			if [ "$type" = "rpm" ]; then
 				rpmsign --addsign "${output}"

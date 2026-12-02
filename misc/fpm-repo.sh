@@ -25,7 +25,14 @@ DIR="releases"
 OUT="repository"
 
 # get my GPG key ID. (fpm --rpm-sign looks in here for that)
-GPGKEYID=$(cat ~/.rpmmacros | grep '%_gpg_name' | awk '{print $2}')
+# GPGKEYID=$(cat ~/.rpmmacros | grep '%_gpg_name' | awk '{print $2}')
+
+# Use the configured RPM signing key to sign the APT repository metadata.
+GPGKEYID=$(rpm --eval '%{?_openpgp_sign_id}%{!?_openpgp_sign_id:%{?_gpg_name}}') || exit $?
+if [[ -z "$GPGKEYID" ]]; then
+	echo "configure the RPM signing key with %_openpgp_sign_id or %_gpg_name" >&2
+	exit 1
+fi
 
 MASTER=false
 VERSION=""
@@ -275,8 +282,8 @@ for dv in "${!map_distro_version[@]}"; do
 
 				# build the cool stuff
 				apt-ftparchive release . > Release
-				gpg --default-key $GPGKEYID --yes -abs -o Release.gpg Release
-				gpg --default-key $GPGKEYID --yes --clearsign -o InRelease Release
+				gpg --local-user "$GPGKEYID" --yes -abs -o Release.gpg Release
+				gpg --local-user "$GPGKEYID" --yes --clearsign -o InRelease Release
 			fi
 			cd - > /dev/null # silence it
 		fi

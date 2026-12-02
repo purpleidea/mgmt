@@ -274,16 +274,22 @@ for dv in "${!map_distro_version[@]}"; do
 			createrepo_c --quiet --update "${outdir}" || exit $?
 		fi
 		if [ "$type" = "deb" ]; then
-			cd ${outdir} > /dev/null
+			cd "${outdir}" > /dev/null || exit $?
 			# don't regenerate unnecessarily
 			if [[ ! -f Packages.gz ]] || find . -name '*.deb' -newer Packages.gz | grep -q .; then
 				echo "dpkg-scanpackages ${type} ${outdir}"
-				dpkg-scanpackages --multiversion . /dev/null | gzip -9 > Packages.gz
-
-				# build the cool stuff
-				apt-ftparchive release . > Release
-				gpg --local-user "$GPGKEYID" --yes -abs -o Release.gpg Release
-				gpg --local-user "$GPGKEYID" --yes --clearsign -o InRelease Release
+				(
+					set -o pipefail
+					dpkg-scanpackages --multiversion . /dev/null | gzip -9 > Packages.gz &&
+						apt-ftparchive release . > Release &&
+						gpg --local-user "$GPGKEYID" --yes -abs -o Release.gpg Release &&
+						gpg --local-user "$GPGKEYID" --yes --clearsign -o InRelease Release
+				) || {
+					status=$?
+					# Force metadata regeneration on the next run.
+					rm -f -- Packages.gz
+					exit "$status"
+				}
 			fi
 			cd - > /dev/null # silence it
 		fi

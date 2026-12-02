@@ -694,6 +694,81 @@ func TestLexParse0(t *testing.T) {
 			fail: true,
 		})
 	}
+	// An identifier is lowercase letters and digits, with single
+	// underscores between them.
+	{
+		testCases = append(testCases, test{
+			name: "identifier ending in an underscore",
+			code: `$foo_ = 42`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "identifier with consecutive underscores",
+			code: `$foo__bar = 42`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "identifier starting with an underscore",
+			code: `$_foo = 42`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "camel case identifier",
+			code: `$fooBar = 42`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "function name with consecutive underscores",
+			code: `
+			func foo__bar() {
+				42
+			}
+			`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "class name ending in an underscore",
+			code: `
+			class c1_ {
+			}
+			`,
+			fail: true,
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "identifier with single underscores",
+			code: `$foo_bar_1 = 42`,
+			fail: false,
+			exp: &ast.StmtProg{
+				Body: []interfaces.Stmt{
+					&ast.StmtBind{
+						Ident: "foo_bar_1",
+						Value: &ast.ExprInt{
+							V: 42,
+						},
+					},
+				},
+			},
+		})
+	}
+	{
+		testCases = append(testCases, test{
+			name: "capitalized identifier with an underscore",
+			code: `Ssh:Authorized_key["k1"] -> Test["t1"]`,
+			fail: false,
+		})
+	}
 	{
 		exp := &ast.StmtProg{
 			Body: []interfaces.Stmt{
@@ -2450,6 +2525,37 @@ func TestLexParse1(t *testing.T) {
 		t.Logf("row x col: %d x %d", e.Row, e.Col)
 		t.Logf("message: %s", e.Str)
 		t.Logf("output: %+v", err)
+	}
+}
+
+// TestLexParseInvalidIdentifier checks that a name which looks like it's meant
+// to be an identifier, but isn't a valid one, is reported as one.
+func TestLexParseInvalidIdentifier(t *testing.T) {
+	tests := []struct {
+		code string
+		str  string // the invalid identifier
+		row  int    // zero-based
+		col  int    // zero-based
+	}{
+		{"$foo__bar = 42\n", "foo__bar", 0, 1},
+		{"$x = 42\n$y_ = 13\n", "y_", 1, 1},
+		{"$_x = 42\n", "_x", 0, 1},
+		{"$fooBar = 42\n", "fooBar", 0, 1},
+		{"func f__1() {\n\t42\n}\n", "f__1", 0, 5},
+		{"$x = $pkg.foo_\n", "foo_", 0, 10},
+		{"test \"t1\" {\n\tint__ptr => 42,\n}\n", "int__ptr", 1, 1},
+		{"Test_[\"t1\"] -> Test[\"t2\"]\n", "Test_", 0, 0},
+	}
+	for _, tc := range tests {
+		_, err := LexParse(strings.NewReader(tc.code))
+		e, ok := err.(*LexParseErr)
+		if !ok || e.Err != ErrLexerInvalidIdentifier {
+			t.Errorf("%q: expected an invalid identifier error, got: %v", tc.code, err)
+			continue
+		}
+		if e.Str != tc.str || e.Row != tc.row || e.Col != tc.col {
+			t.Errorf("%q: got: %q at %d x %d, want: %q at %d x %d", tc.code, e.Str, e.Row, e.Col, tc.str, tc.row, tc.col)
+		}
 	}
 }
 

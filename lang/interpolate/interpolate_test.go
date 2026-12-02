@@ -599,6 +599,68 @@ func TestInterpolateBasicExpr(t *testing.T) {
 			fail: true,
 		})
 	}
+	// Each part of a variable name in a string must be a valid identifier,
+	// just like with variables in the code, since no others could exist.
+	{
+		xast := &ast.ExprStr{
+			V: "${foo_}",
+		}
+		testCases = append(testCases, test{
+			name: "variable name ending in an underscore",
+			ast:  xast,
+			fail: true,
+		})
+	}
+	{
+		xast := &ast.ExprStr{
+			V: "${foo._bar}",
+		}
+		testCases = append(testCases, test{
+			name: "variable name part starting with an underscore",
+			ast:  xast,
+			fail: true,
+		})
+	}
+	{
+		xast := &ast.ExprStr{
+			V: "${foo.1}",
+		}
+		testCases = append(testCases, test{
+			name: "variable name part starting with a digit",
+			ast:  xast,
+			fail: true,
+		})
+	}
+	{
+		// Underscores must be between letters or digits, as with the
+		// variables in the code.
+		xast := &ast.ExprStr{
+			V: "${foo__bar}",
+		}
+		testCases = append(testCases, test{
+			name: "variable name with consecutive underscores",
+			ast:  xast,
+			fail: true,
+		})
+	}
+	{
+		xast := &ast.ExprStr{
+			V: "${foo1.bar_baz2}",
+		}
+		exp := &ast.ExprVar{
+			Name: "foo1.bar_baz2",
+		}
+		// A string is always a str, even if it's only one variable.
+		if err := exp.SetType(types.TypeStr); err != nil {
+			t.Fatal(err)
+		}
+		testCases = append(testCases, test{
+			name: "dotted variable name",
+			ast:  xast,
+			fail: false,
+			exp:  exp,
+		})
+	}
 	// TODO: patterns like what are shown below are supported by the `hil`
 	// library, but are not yet supported by our translation layer, nor do
 	// they necessarily work or make much sense at this point in time...

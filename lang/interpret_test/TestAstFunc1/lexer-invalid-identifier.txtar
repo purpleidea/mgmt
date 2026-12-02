@@ -1,0 +1,17 @@
+-- CONFIG --
+{
+	"nofmt": true
+}
+-- main.mcl --
+# An identifier can't have two underscores in a row.
+#
+# NOTE: This test has nofmt set in its CONFIG, because this code can't be
+# parsed, so it can't be formatted either.
+$foo__bar = 42
+test "t" {}
+-- OUTPUT --
+# err: errLexParse: invalid identifier: `foo__bar`: /main.mcl @ 5:2-5:3
+invalid identifier: `foo__bar`: /main.mcl @ 5:2-5:3
+
+$foo__bar = 42
+ ^

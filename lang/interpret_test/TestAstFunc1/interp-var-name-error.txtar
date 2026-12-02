@@ -1,0 +1,8 @@
+-- main.mcl --
+# A variable name in a string must be a valid identifier, just like a variable
+# in the code, so this is an error in the string, and not a lookup of a $foo_
+# variable, which can't exist.
+$foo = "hello"
+test "${foo_}" {}
+-- OUTPUT --
+# err: errInterpolate: parser failed: cannot parse string: ${foo_}: /main.mcl @ 5:6-5:15

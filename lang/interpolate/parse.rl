@@ -74,12 +74,18 @@ func Parse(data string) (out Stream, _ error) {
 		# start was called to the current position (inclusive).
 		action start { idx = fpc }
 
-		# A variable always starts with an lowercase alphabetical char
-		# and contains lowercase alphanumeric characters or numbers,
-		# underscores, and non-consecutive dots. The last char must not
-		# be an underscore or a dot.
-		# XXX: check that we don't get consecutive underscores or dots!
-		var_name = ( [a-z] ([a-z0-9_] | ('.' | '_') [a-z0-9_])* )
+		# An identifier is lowercase alphanumeric chars which start with
+		# a letter, and which can have underscores, but only one at a
+		# time, and only between other chars. This matches IDENTIFIER in
+		# the lexer, which is what each part of a variable name must be.
+		identifier = [a-z] ([a-z0-9] | '_' [a-z0-9])* ;
+
+		# A variable name is one or more identifiers, separated by dots,
+		# just like a variable in the code. If we accepted any other
+		# name, then it would fail later on with a variable which can't
+		# exist. This must be kept in sync with the lexer and the
+		# ValidateVarName func. TestVariableNameRules checks it matches.
+		var_name = ( identifier ('.' identifier)* )
 		>start
 		@{
 			v.Name = data[idx:fpc+1]

@@ -339,18 +339,43 @@
 				panic(fmt.Sprintf("error lexing FLOAT, got: %v", err))
 			}
 		}
-/[a-z]([a-z0-9_]*[a-z0-9]+)?/
+/[a-z]([a-z0-9]|_[a-z0-9])*/
 		{
+			// An identifier is lowercase alphanumeric chars, which
+			// start with a letter, and which can have underscores,
+			// but only one at a time, and only between other chars.
+			// This must be kept in sync with ValidateVarName and
+			// the string interpolation parser. See
+			// TestVariableNameRules.
 			yylex.pos(lval) // our pos
 			lval.str = yylex.Text()
 			return IDENTIFIER
 		}
-/[A-Z]([a-z0-9_]*[a-z0-9]+)?/
+/[A-Z]([a-z0-9]|_[a-z0-9])*/
 		{
+			// This is the same as an identifier, but capitalized.
 			yylex.pos(lval) // our pos
 			s := yylex.Text()
 			lval.str = strings.ToLower(s) // uncapitalize it
 			return CAPITALIZED_IDENTIFIER
+		}
+/[a-zA-Z_][a-zA-Z0-9_]*/
+		{
+			// This looks like an identifier, but isn't a valid one,
+			// such as foo_ or foo__bar or _foo or fooBar. These are
+			// longer than the valid part of them, so this matches
+			// instead, and we can say what's wrong. A valid one is
+			// the same length as this, and comes first, so it wins.
+			yylex.pos(lval) // our pos
+			s := yylex.Text()
+			lp := yylex.cast()
+			lp.lexerErr = &LexParseErr{
+				Err: ErrLexerInvalidIdentifier,
+				Str: s,
+				Row: yylex.Line(),
+				Col: yylex.Column(),
+			}
+			return ERROR
 		}
 /#[^\n]*/
 		{	// this matches a (#) pound char followed by any

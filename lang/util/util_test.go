@@ -57,10 +57,20 @@ func TestValidateVarName(t *testing.T) {
 		"x42":     nil,
 		"x42.foo": nil,
 		"x42_foo": nil,
-
-		// XXX: fix these test cases
-		//"x.": fmt.Errorf("invalid var name: x."),
-		//"x_": fmt.Errorf("invalid var name: x_"),
+		"x.y.z":   nil,
+		"x1.y_z2": nil,
+		"x.":      fmt.Errorf("invalid var name: `x.`"),
+		"x_":      fmt.Errorf("invalid var name: `x_`"),
+		".x":      fmt.Errorf("invalid var name: `.x`"),
+		"x..y":    fmt.Errorf("invalid var name: `x..y`"),
+		"x._y":    fmt.Errorf("invalid var name: `x._y`"),
+		"x.y_":    fmt.Errorf("invalid var name: `x.y_`"),
+		"x.1":     fmt.Errorf("invalid var name: `x.1`"),
+		"x.Y":     fmt.Errorf("invalid var name: `x.Y`"),
+		"x__y":    fmt.Errorf("invalid var name: `x__y`"),
+		"x.y__z":  fmt.Errorf("invalid var name: `x.y__z`"),
+		"_x":      fmt.Errorf("invalid var name: `_x`"),
+		"x_y_z":   nil,
 	}
 
 	keys := []string{}
@@ -89,7 +99,7 @@ func TestValidateVarName(t *testing.T) {
 			continue
 		}
 		if err.Error() != e.Error() {
-			t.Errorf("key: %s did not have correct error, expected: %s", k, err.Error())
+			t.Errorf("key: %s did not have correct error, got: %s, expected: %s", k, err.Error(), e.Error())
 			continue
 		}
 	}

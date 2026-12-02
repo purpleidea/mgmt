@@ -101,25 +101,68 @@ func TestLexParse0(t *testing.T) {
 		})
 	}
 	{
+		// The lexer and parser don't process escapes, they keep the raw
+		// text between the quotes! So this bad escape gets through, and
+		// it's caught later by interpolation instead, which is checked
+		// by the txtar test named interp-escape-error-space.txtar.
 		testCases = append(testCases, test{
-			name: "bad escaping",
+			name: "bad escaping is caught later",
 			code: `
 			test "t1" {
-				str => "he\ llo", # incorrect escaping
+				stringptr => "he\ llo", # incorrect escaping
 			}
 			`,
-			fail: true,
+			fail: false,
+			exp: &ast.StmtProg{
+				Body: []interfaces.Stmt{
+					&ast.StmtRes{
+						Kind: "test",
+						Name: &ast.ExprStr{
+							V: "t1",
+						},
+						Contents: []ast.StmtResContents{
+							&ast.StmtResField{
+								Field: "stringptr",
+								Value: &ast.ExprStr{
+									V: `he\ llo`, // raw
+								},
+							},
+						},
+					},
+				},
+			},
 		})
 	}
 	{
+		// This is a correctly escaped backslash, so it's he\ llo once
+		// it's interpolated, but the parser keeps the raw text, which
+		// still has the escape, so it's two backslashes here.
 		testCases = append(testCases, test{
-			name: "bad escaping 2",
+			name: "escaped backslash",
 			code: `
 			test "t1" {
-				str => "he\\ llo", # incorrect escaping
+				stringptr => "he\\ llo", # correct escaping
 			}
 			`,
-			fail: true,
+			fail: false,
+			exp: &ast.StmtProg{
+				Body: []interfaces.Stmt{
+					&ast.StmtRes{
+						Kind: "test",
+						Name: &ast.ExprStr{
+							V: "t1",
+						},
+						Contents: []ast.StmtResContents{
+							&ast.StmtResField{
+								Field: "stringptr",
+								Value: &ast.ExprStr{
+									V: `he\\ llo`, // raw
+								},
+							},
+						},
+					},
+				},
+			},
 		})
 	}
 	{

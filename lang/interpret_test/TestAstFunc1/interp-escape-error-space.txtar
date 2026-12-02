@@ -1,0 +1,9 @@
+-- main.mcl --
+# A lone backslash is a bad escape sequence, even before a space. It isn't the
+# lexer or the parser that catches this since they keep the raw text between the
+# quotes, but the interpolation which processes the escapes! Two backslashes,
+# such as in "he\\ llo" would be a correctly escaped single backslash instead.
+$x = "he\ llo"
+test "t" {}
+-- OUTPUT --
+# err: errInterpolate: parser failed: unknown escape sequence: \ : /main.mcl @ 5:6-5:15

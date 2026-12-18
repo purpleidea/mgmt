@@ -125,7 +125,7 @@ if in_env; then
 	RAGEL_DIR="${RAGEL_TMP}ragel-${RAGEL_VERSION}/"
 	mkdir -p "$RAGEL_TMP"
 	cd "$RAGEL_TMP"
-	wget "https://www.colm.net/files/ragel/ragel-${RAGEL_VERSION}.tar.gz" -O "$RAGEL_FILE"
+	curl "https://www.colm.net/files/ragel/ragel-${RAGEL_VERSION}.tar.gz" -o "$RAGEL_FILE"
 	tar -xvf "$RAGEL_FILE"
 	cd -
 	cd "$RAGEL_DIR"
@@ -180,7 +180,7 @@ if [ -z "$LYCHEE" ]; then
 	LYCHEE_VERSION='v0.15.1'	# current stable version
 	LYCHEE_TMP='/tmp/'
 	LYCHEE_FILE="${LYCHEE_TMP}lychee-${LYCHEE_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-	wget "https://github.com/lycheeverse/lychee/releases/download/${LYCHEE_VERSION}/lychee-${LYCHEE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -O "$LYCHEE_FILE"
+	curl -L "https://github.com/lycheeverse/lychee/releases/download/${LYCHEE_VERSION}/lychee-${LYCHEE_VERSION}-x86_64-unknown-linux-gnu.tar.gz" -o "$LYCHEE_FILE"
 	$sudo_command tar -C /usr/local/bin -xzvf "$LYCHEE_FILE"
 fi
 # For linting golang in CI we need to add this since it's not in apt ubuntu/CI.
@@ -189,7 +189,7 @@ if in_env && ! command -v golangci-lint >/dev/null 2>&1; then
 	GOLANGCILINT_VERSION='v2.12.2'	# any v2.x works; pinned for reproducible lints
 	GOLANGCILINT_BIN=$(go env GOBIN)
 	[ -z "$GOLANGCILINT_BIN" ] && GOLANGCILINT_BIN="$(go env GOPATH)/bin"
-	wget -O- -nv https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$GOLANGCILINT_BIN" "$GOLANGCILINT_VERSION"
+	curl -o- -nv https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh | sh -s -- -b "$GOLANGCILINT_BIN" "$GOLANGCILINT_VERSION"
 fi
 fold_end "Install miscellaneous tools"
 

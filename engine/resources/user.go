@@ -143,10 +143,15 @@ func (obj *UserRes) Validate() error {
 		}
 	}
 	if obj.Groups != nil {
+		seen := make(map[string]struct{}, len(obj.Groups))
 		for _, group := range obj.Groups {
 			if group == "" {
 				return fmt.Errorf("group cannot be empty string")
 			}
+			if _, exists := seen[group]; exists {
+				return fmt.Errorf("group %q must not appear in Groups more than once", group)
+			}
+			seen[group] = struct{}{}
 			if err := util.ValidUser(group); err != nil { // groups too
 				return fmt.Errorf("groups list contains invalid character(s)")
 			}

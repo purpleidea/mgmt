@@ -607,6 +607,18 @@ func TestUserValidate_NameInGroups(t *testing.T) {
 	}
 }
 
+// TestUserValidate_DuplicateGroups asserts that a group listed more than once
+// in Groups is rejected. It would never match the user's actual groups, so
+// CheckApply would run usermod every time and never converge.
+func TestUserValidate_DuplicateGroups(t *testing.T) {
+	res := mkUser("james", "exists", func(r *UserRes) {
+		r.Groups = []string{"wheel", "devs", "wheel"}
+	})
+	if err := res.Validate(); err == nil {
+		t.Error("expected error when a group appears twice in Groups; got nil")
+	}
+}
+
 // TestUserValidate_HomeDir asserts that we reject any HomeDir which useradd or
 // usermod would refuse, so that it errors in Validate instead of failing every
 // time in CheckApply.

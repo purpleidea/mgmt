@@ -748,6 +748,20 @@ func TestUserCmp_System(t *testing.T) {
 	}
 }
 
+// TestUserCmp_NilVsEmptyGroups asserts that a nil Groups, which means we don't
+// manage them, isn't equivalent to an empty one, which means the user should
+// have no supplemental groups.
+func TestUserCmp_NilVsEmptyGroups(t *testing.T) {
+	a := mkUser("james", "exists")
+	b := mkUser("james", "exists", func(r *UserRes) { r.Groups = []string{} })
+	if err := a.Cmp(b); err == nil {
+		t.Errorf("expected error when Groups is nil vs empty; got nil")
+	}
+	if err := b.Cmp(a); err == nil {
+		t.Errorf("expected error when Groups is empty vs nil; got nil")
+	}
+}
+
 // TestUserCheckApplyTable walks a table of (system state, resource params)
 // pairs and asserts the CheckApply return values plus the exact command (if
 // any) that the fake recorded. Each row stands on its own; system state lives

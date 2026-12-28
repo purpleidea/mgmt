@@ -532,6 +532,11 @@ func (obj *UserRes) Cmp(r engine.Res) error {
 		}
 	}
 
+	// A nil Groups means we don't manage them, which isn't the same as an
+	// empty one, which means the user should have no supplemental groups.
+	if (obj.Groups == nil) != (res.Groups == nil) {
+		return fmt.Errorf("the Groups differ")
+	}
 	if err := engineUtil.StrSetCmp(obj.Groups, res.Groups); err != nil {
 		return errwrap.Wrapf(err, "the Groups differ")
 	}

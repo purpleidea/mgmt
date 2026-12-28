@@ -636,6 +636,37 @@ func TestUserValidate_HomeDir(t *testing.T) {
 	}
 }
 
+// TestUserValidate_Shell asserts that we reject any Shell which useradd or
+// usermod would refuse, so that it errors in Validate instead of failing every
+// time in CheckApply.
+func TestUserValidate_Shell(t *testing.T) {
+	tests := []struct {
+		shell   string
+		wantErr bool
+	}{
+		{"/bin/bash", false},
+		{"/usr/sbin/nologin", false},
+		// the tools only warn, it may be installed later
+		{"/nonexistent/sh", false},
+		{"", false},         // means the system default shell
+		{"*", false},        // the login(1) subsystem root marker
+		{"bash", true},      // relative
+		{"./bash", true},    // relative
+		{"/bin/a:b", true},  // colon is the passwd field separator
+		{"/bin/a\nb", true}, // newline is the passwd line separator
+	}
+	for _, tt := range tests {
+		res := mkUser("james", "exists", func(r *UserRes) { r.Shell = strPtr(tt.shell) })
+		err := res.Validate()
+		if tt.wantErr && err == nil {
+			t.Errorf("shell %q: expected error, got nil", tt.shell)
+		}
+		if !tt.wantErr && err != nil {
+			t.Errorf("shell %q: unexpected error: %v", tt.shell, err)
+		}
+	}
+}
+
 // TestUserCheckApply_AbsentSkipsUIDConflict guards against the duplicate-UID
 // check firing for users we want absent. If the resource asks for `ghost` to be
 // absent and ghost doesn't exist, the result should be no-op (true, nil) --

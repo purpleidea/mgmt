@@ -162,6 +162,19 @@ func (obj *UserRes) Validate() error {
 		}
 	}
 
+	// An empty shell means the system default, and a leading asterisk is
+	// the login "subsystem root" marker. We don't check that the shell
+	// exists, since it might get installed later.
+	if obj.Shell != nil {
+		s := *obj.Shell
+		if s != "" && !strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "*") {
+			return fmt.Errorf("the Shell must be an absolute path")
+		}
+		if strings.ContainsAny(s, ":\n") {
+			return fmt.Errorf("the Shell must not contain a colon or newline")
+		}
+	}
+
 	return nil
 }
 

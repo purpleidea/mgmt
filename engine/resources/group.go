@@ -194,7 +194,7 @@ func (obj *GroupRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 			return true, nil
 		}
 		// otherwise groupmod will change it to the desired value
-		obj.init.Logf("Inconsistent GID: %s", obj.Name())
+		obj.init.Logf("inconsistent GID: %s", obj.Name())
 	}
 
 	if !apply {
@@ -206,10 +206,10 @@ func (obj *GroupRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 
 	if obj.State == "exists" {
 		if exists {
-			obj.init.Logf("Modifying group: %s", obj.Name())
+			obj.init.Logf("modifying group: %s", obj.Name())
 			cmdName = "groupmod"
 		} else {
-			obj.init.Logf("Adding group: %s", obj.Name())
+			obj.init.Logf("adding group: %s", obj.Name())
 			cmdName = "groupadd"
 			if obj.System { // only valid for groupadd
 				args = append(args, "--system")
@@ -220,7 +220,7 @@ func (obj *GroupRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 		}
 	}
 	if obj.State == "absent" && exists {
-		obj.init.Logf("Deleting group: %s", obj.Name())
+		obj.init.Logf("deleting group: %s", obj.Name())
 		cmdName = "groupdel"
 	}
 

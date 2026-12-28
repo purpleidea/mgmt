@@ -925,6 +925,56 @@ func TestUserCheckApplyTable(t *testing.T) {
 			},
 		},
 		{
+			// The primary group is skipped when reading the user's
+			// groups, so this would never match.
+			name:   "primary-gid-in-groups-errors",
+			passwd: "james:x:1000:1000::/home/james/:/bin/bash",
+			group: strings.Join([]string{
+				"james:x:1000:",
+				"users:x:100:",
+			}, "\n"),
+			res: mkUser("james", "exists", func(r *UserRes) {
+				r.GID = u32Ptr(100)
+				r.Groups = []string{"users"}
+			}),
+			apply:   true,
+			wantErr: true,
+		},
+		{ //nolint:gosec // G101: fake passwd entry, not a credential
+			name:   "existing-primary-in-groups-errors",
+			passwd: "bob:x:1001:100::/home/bob/:/bin/bash",
+			group:  "users:x:100:",
+			res: mkUser("bob", "exists", func(r *UserRes) {
+				r.Groups = []string{"users"}
+			}),
+			apply:   true,
+			wantErr: true,
+		},
+		{
+			name:  "create-primary-gid-in-groups-errors",
+			group: "users:x:100:",
+			res: mkUser("brian", "exists", func(r *UserRes) {
+				r.GID = u32Ptr(100)
+				r.Groups = []string{"users"}
+			}),
+			apply:   true,
+			wantErr: true,
+		},
+		{
+			// A GID with no group entry can't be in Groups by name.
+			name:  "create-primary-gid-unknown",
+			group: "wheel:x:10:",
+			res: mkUser("brian", "exists", func(r *UserRes) {
+				r.GID = u32Ptr(5000)
+				r.Groups = []string{"wheel"}
+			}),
+			apply: true,
+			wantCmd: &fakeUserCmd{
+				Name: "useradd",
+				Args: []string{"--create-home", "--gid", "5000", "--groups", "wheel", "--shell", "/bin/bash", "brian"},
+			},
+		},
+		{
 			name:    "uid-conflict-errors",
 			passwd:  "james:x:1000:1000::/home/james/:/bin/bash",
 			group:   "james:x:1000:",

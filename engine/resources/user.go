@@ -313,6 +313,29 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 		}
 	}
 
+	// Validate catches the primary group in Groups when it's given by name.
+	// When it's given by GID, or it's the existing one, we have to look up
+	// its name. If it was in Groups we'd never converge, since we skip the
+	// primary group when reading the user's groups below.
+	if obj.State == "exists" && obj.Groups != nil && obj.Group == nil {
+		gid := ""
+		if obj.GID != nil {
+			gid = strconv.FormatUint(uint64(*obj.GID), 10)
+		} else if exists {
+			gid = usr.Gid
+		}
+		if gid != "" {
+			g, err := user.LookupGroupId(gid)
+			if err != nil && !isUnknownGroupID(err) {
+				return false, errwrap.Wrapf(err, "error looking up primary group")
+			}
+			// A GID with no group entry can't be in Groups by name.
+			if err == nil && util.StrInList(g.Name, obj.Groups) {
+				return false, fmt.Errorf("primary group %q must not appear in Groups", g.Name)
+			}
+		}
+	}
+
 	groups := []string{}
 	if usr != nil && obj.Groups != nil { // if it doesn't exist, we don't have any groups yet
 		gids, err := user.GroupIds(usr) // ([]string, error)

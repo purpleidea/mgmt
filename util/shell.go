@@ -95,7 +95,7 @@ func getentShell(ctx context.Context, username string) (string, error) {
 	fields := strings.SplitN(strings.TrimSuffix(string(output), "\n"), ":", 7)
 
 	if len(fields) != 7 {
-		return "", err
+		return "", fmt.Errorf("unexpected getent output")
 	}
 	return fields[6], nil
 }

@@ -607,6 +607,35 @@ func TestUserValidate_NameInGroups(t *testing.T) {
 	}
 }
 
+// TestUserValidate_HomeDir asserts that we reject any HomeDir which useradd or
+// usermod would refuse, so that it errors in Validate instead of failing every
+// time in CheckApply.
+func TestUserValidate_HomeDir(t *testing.T) {
+	tests := []struct {
+		homedir string
+		wantErr bool
+	}{
+		{"/home/james/", false},
+		{"/", false},
+		{"/home/james", true},   // missing trailing slash
+		{"home/james/", true},   // relative
+		{"./home/james/", true}, // relative
+		{"", true},
+		{"/srv/a:b/", true},  // colon is the passwd field separator
+		{"/srv/a\nb/", true}, // newline is the passwd line separator
+	}
+	for _, tt := range tests {
+		res := mkUser("james", "exists", func(r *UserRes) { r.HomeDir = strPtr(tt.homedir) })
+		err := res.Validate()
+		if tt.wantErr && err == nil {
+			t.Errorf("homedir %q: expected error, got nil", tt.homedir)
+		}
+		if !tt.wantErr && err != nil {
+			t.Errorf("homedir %q: unexpected error: %v", tt.homedir, err)
+		}
+	}
+}
+
 // TestUserCheckApply_AbsentSkipsUIDConflict guards against the duplicate-UID
 // check firing for users we want absent. If the resource asks for `ghost` to be
 // absent and ghost doesn't exist, the result should be no-op (true, nil) --

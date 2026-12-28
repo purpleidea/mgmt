@@ -148,8 +148,18 @@ func (obj *UserRes) Validate() error {
 		}
 	}
 
-	if obj.HomeDir != nil && !strings.HasSuffix(*obj.HomeDir, "/") {
-		return fmt.Errorf("the HomeDir should end with a slash")
+	if obj.HomeDir != nil {
+		if !strings.HasPrefix(*obj.HomeDir, "/") {
+			return fmt.Errorf("the HomeDir must be an absolute path")
+		}
+		if !strings.HasSuffix(*obj.HomeDir, "/") {
+			return fmt.Errorf("the HomeDir must end with a slash")
+		}
+		// These are the /etc/passwd field and line separators, which
+		// both useradd and usermod reject.
+		if strings.ContainsAny(*obj.HomeDir, ":\n") {
+			return fmt.Errorf("the HomeDir must not contain a colon or newline")
+		}
 	}
 
 	return nil

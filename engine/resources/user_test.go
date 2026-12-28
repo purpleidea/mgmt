@@ -789,7 +789,16 @@ func TestUserCheckApplyTable(t *testing.T) {
 			apply: true,
 			wantCmd: &fakeUserCmd{
 				Name: "useradd",
-				Args: []string{"--system", "--no-create-home", "nginx"},
+				Args: []string{"--system", "--no-create-home", "--shell", "/bin/bash", "nginx"},
+			},
+		},
+		{
+			name:  "create-default-shell",
+			res:   mkUser("brian", "exists"),
+			apply: true,
+			wantCmd: &fakeUserCmd{
+				Name: "useradd",
+				Args: []string{"--create-home", "--shell", "/bin/bash", "brian"},
 			},
 		},
 		{

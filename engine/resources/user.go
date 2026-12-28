@@ -87,7 +87,8 @@ type UserRes struct {
 
 	// Shell is the users login shell. Many options may exist in the
 	// `/etc/shells` file. If you set this, you most likely want to pick
-	// `/bin/bash` or `/usr/sbin/nologin`.
+	// `/bin/bash` or `/usr/sbin/nologin`. If this isn't set when we create
+	// the user, we use `/bin/bash`.
 	Shell *string `lang:"shell" yaml:"shell"`
 
 	// System specifies that this should be a system account. This is the
@@ -443,6 +444,9 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 		}
 		if obj.Shell != nil {
 			args = append(args, "--shell", *obj.Shell)
+		} else if cmdName == "useradd" {
+			// Distros disagree on the default, so pick one.
+			args = append(args, "--shell", "/bin/bash")
 		}
 		if exists && len(args) == 0 {
 			return true, nil

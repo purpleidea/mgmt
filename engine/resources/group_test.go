@@ -179,6 +179,31 @@ func TestGroupCheckApply_CreateGIDConflict(t *testing.T) {
 	}
 }
 
+// TestGroupCheckApply_CreateGIDConflictAboveInt32 is the same as the above, but
+// with a GID which is a valid uint32, and above math.MaxInt32, so it would
+// overflow an int on 32-bit platforms. Run this with GOARCH=386 to exercise it.
+func TestGroupCheckApply_CreateGIDConflictAboveInt32(t *testing.T) {
+	f := &fakeGroupFuncs{}
+	f.addGroup(&user.Group{Gid: "3000000000", Name: "big"})
+	f.install(t)
+
+	res := mkGroup("newgrp", "exists", func(r *GroupRes) { r.GID = u32Ptr(3000000000) })
+	if err := res.Init(fakeGroupInit(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOK, err := res.CheckApply(context.Background(), true)
+	if err == nil {
+		t.Errorf("expected error for taken GID, got nil")
+	}
+	if checkOK {
+		t.Errorf("expected checkOK=false on GID conflict, got true")
+	}
+	if len(f.cmds) != 0 {
+		t.Errorf("expected no commands on GID conflict, got %v", f.cmds)
+	}
+}
+
 // TestGroupCheckApply_ExistsNoOp pins the no-op case: an existing group with no
 // GID requested needs no change.
 func TestGroupCheckApply_ExistsNoOp(t *testing.T) {

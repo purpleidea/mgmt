@@ -264,7 +264,7 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 	// state=absent with an existing user, we're about to delete it, so a
 	// clash on the (about-to-be-released) UID is not our concern.
 	if obj.State == "exists" && !obj.AllowDuplicateUID && obj.UID != nil {
-		existingUID, err := user.LookupId(strconv.Itoa(int(*obj.UID)))
+		existingUID, err := user.LookupId(strconv.FormatUint(uint64(*obj.UID), 10))
 		if err != nil {
 			if !isUnknownUserID(err) {
 				return false, errwrap.Wrapf(err, "error looking up UID")
@@ -294,18 +294,18 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 
 	if usercheck := true; exists && obj.State == "exists" {
 		shell := ""
-		intUID, err := strconv.Atoi(usr.Uid)
+		uid, err := strconv.ParseUint(usr.Uid, 10, 32)
 		if err != nil {
-			return false, errwrap.Wrapf(err, "error casting UID to int")
+			return false, errwrap.Wrapf(err, "error casting existing UID")
 		}
-		intGID, err := strconv.Atoi(usr.Gid)
+		gid, err := strconv.ParseUint(usr.Gid, 10, 32)
 		if err != nil {
-			return false, errwrap.Wrapf(err, "error casting GID to int")
+			return false, errwrap.Wrapf(err, "error casting existing GID")
 		}
-		if obj.UID != nil && int(*obj.UID) != intUID {
+		if obj.UID != nil && *obj.UID != uint32(uid) {
 			usercheck = false
 		}
-		if obj.GID != nil && int(*obj.GID) != intGID {
+		if obj.GID != nil && *obj.GID != uint32(gid) {
 			usercheck = false
 		}
 

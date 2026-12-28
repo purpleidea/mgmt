@@ -175,7 +175,7 @@ func (obj *GroupRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 	// a clash on the (about-to-be-released) GID is not our concern.
 	if obj.State == "exists" && obj.GID != nil {
 		// check if the GID is already taken by a different group
-		lookupGID, err := user.LookupGroupId(strconv.Itoa(int(*obj.GID)))
+		lookupGID, err := user.LookupGroupId(strconv.FormatUint(uint64(*obj.GID), 10))
 		if err != nil && !isUnknownGroupID(err) {
 			return false, errwrap.Wrapf(err, "error looking up GID")
 		}

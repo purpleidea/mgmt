@@ -152,8 +152,8 @@ func fakeUserInit(t *testing.T) *engine.Init {
 func newTestUser(name string, uid, gid uint32, home string) *user.User {
 	return &user.User{
 		Username: name,
-		Uid:      strconv.Itoa(int(uid)),
-		Gid:      strconv.Itoa(int(gid)),
+		Uid:      strconv.FormatUint(uint64(uid), 10),
+		Gid:      strconv.FormatUint(uint64(gid), 10),
 		HomeDir:  home,
 	}
 }
@@ -848,6 +848,36 @@ func TestUserCheckApplyTable(t *testing.T) {
 			passwd:  "james:x:1000:1000::/home/james/:/bin/bash",
 			group:   "james:x:1000:",
 			res:     mkUser("brian", "exists", func(r *UserRes) { r.UID = u32Ptr(1000) }),
+			apply:   true,
+			wantErr: true,
+		},
+		// The next few use 3000000000, which is a valid uint32 UID/GID,
+		// but it's above math.MaxInt32, so it would overflow an int on
+		// 32-bit platforms. Run these with GOARCH=386 to exercise that.
+		{
+			name:   "uid-above-int32-noop",
+			passwd: "big:x:3000000000:3000000000::/home/big/:/bin/bash",
+			group:  "big:x:3000000000:",
+			res: mkUser("big", "exists", func(r *UserRes) {
+				r.UID = u32Ptr(3000000000)
+				r.GID = u32Ptr(3000000000)
+			}),
+			apply:  true,
+			wantOK: true,
+		},
+		{ //nolint:gosec // G101: fake passwd entry, not a credential
+			name:   "gid-above-int32-noop",
+			passwd: "james:x:1000:3000000000::/home/james/:/bin/bash",
+			group:  "big:x:3000000000:",
+			res:    mkUser("james", "exists", func(r *UserRes) { r.GID = u32Ptr(3000000000) }),
+			apply:  true,
+			wantOK: true,
+		},
+		{
+			name:    "uid-above-int32-conflict-errors",
+			passwd:  "big:x:3000000000:3000000000::/home/big/:/bin/bash",
+			group:   "big:x:3000000000:",
+			res:     mkUser("brian", "exists", func(r *UserRes) { r.UID = u32Ptr(3000000000) }),
 			apply:   true,
 			wantErr: true,
 		},

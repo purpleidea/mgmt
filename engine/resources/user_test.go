@@ -336,7 +336,7 @@ func TestUserCheckApply_CreateApply(t *testing.T) {
 	got := f.cmds[0]
 	want := fakeUserCmd{
 		Name: "useradd",
-		Args: []string{"--uid", "2000", "--home-dir", "/home/james", "--shell", "/bin/bash", "james"},
+		Args: []string{"--create-home", "--uid", "2000", "--home-dir", "/home/james", "--shell", "/bin/bash", "james"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("command mismatch:\n got: %+v\nwant: %+v", got, want)
@@ -780,7 +780,7 @@ func TestUserCheckApplyTable(t *testing.T) {
 			apply: true,
 			wantCmd: &fakeUserCmd{
 				Name: "useradd",
-				Args: []string{"--uid", "2000", "--home-dir", "/home/brian", "--shell", "/bin/bash", "brian"},
+				Args: []string{"--create-home", "--uid", "2000", "--home-dir", "/home/brian", "--shell", "/bin/bash", "brian"},
 			},
 		},
 		{
@@ -789,7 +789,7 @@ func TestUserCheckApplyTable(t *testing.T) {
 			apply: true,
 			wantCmd: &fakeUserCmd{
 				Name: "useradd",
-				Args: []string{"--system", "nginx"},
+				Args: []string{"--system", "--no-create-home", "nginx"},
 			},
 		},
 		{
@@ -802,7 +802,7 @@ func TestUserCheckApplyTable(t *testing.T) {
 			apply: true,
 			wantCmd: &fakeUserCmd{
 				Name: "useradd",
-				Args: []string{"--system", "--uid", "500", "--shell", "/usr/sbin/nologin", "nginx"},
+				Args: []string{"--system", "--no-create-home", "--uid", "500", "--shell", "/usr/sbin/nologin", "nginx"},
 			},
 		},
 		{

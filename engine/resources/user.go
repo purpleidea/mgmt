@@ -80,7 +80,9 @@ type UserRes struct {
 	// trailing slash as it's a directory. For compatibility reasons with
 	// legacy tools, we always store a version without the trailing slash.
 	// If you have a use case that requires that slash, please let us know.
-	// The version stored is cleaned and isn't stored verbatim.
+	// The version stored is cleaned and isn't stored verbatim. When we
+	// create a user that isn't a System user, we also create its home
+	// directory, whether or not this is set.
 	HomeDir *string `lang:"homedir" yaml:"homedir"`
 
 	// Shell is the users login shell. Many options may exist in the
@@ -108,6 +110,14 @@ type UserRes struct {
 // Default returns some sensible defaults for this resource.
 func (obj *UserRes) Default() engine.Res {
 	return &UserRes{}
+}
+
+// createHome returns whether we should create the home directory when we add
+// this user. System users don't get one, since their home is often meant not to
+// exist, or is a service directory which needs its own owner and mode. If we
+// add a param to control this explicitly, it should be checked here.
+func (obj *UserRes) createHome() bool {
+	return !obj.System
 }
 
 // Validate if the params passed in are valid data.
@@ -396,6 +406,13 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 			obj.init.Logf("adding user: %s", obj.Name())
 			if obj.System { // only valid for useradd
 				args = append(args, "--system")
+			}
+			// Distros disagree on whether useradd creates the home
+			// directory by default, so always say what we want.
+			if obj.createHome() {
+				args = append(args, "--create-home")
+			} else {
+				args = append(args, "--no-create-home")
 			}
 		}
 		if obj.AllowDuplicateUID {

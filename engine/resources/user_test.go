@@ -663,6 +663,19 @@ func TestUserCmp_DoesNotMutateGroups(t *testing.T) {
 	}
 }
 
+// TestUserCmp_System asserts that two otherwise identical resources which only
+// differ in the System field are not equivalent.
+func TestUserCmp_System(t *testing.T) {
+	a := mkUser("nginx", "exists", func(r *UserRes) { r.System = true })
+	b := mkUser("nginx", "exists")
+	if err := a.Cmp(b); err == nil {
+		t.Errorf("expected error when System differs; got nil")
+	}
+	if err := a.Cmp(mkUser("nginx", "exists", func(r *UserRes) { r.System = true })); err != nil {
+		t.Errorf("cmp: unexpected error: %v", err)
+	}
+}
+
 // TestUserCheckApplyTable walks a table of (system state, resource params)
 // pairs and asserts the CheckApply return values plus the exact command (if
 // any) that the fake recorded. Each row stands on its own; system state lives
@@ -708,6 +721,55 @@ func TestUserCheckApplyTable(t *testing.T) {
 			wantCmd: &fakeUserCmd{
 				Name: "useradd",
 				Args: []string{"--uid", "2000", "--home", "/home/brian", "--shell", "/bin/bash", "brian"},
+			},
+		},
+		{
+			name:  "create-system",
+			res:   mkUser("nginx", "exists", func(r *UserRes) { r.System = true }),
+			apply: true,
+			wantCmd: &fakeUserCmd{
+				Name: "useradd",
+				Args: []string{"--system", "nginx"},
+			},
+		},
+		{
+			name: "create-system-with-uid",
+			res: mkUser("nginx", "exists", func(r *UserRes) {
+				r.System = true
+				r.UID = u32Ptr(500)
+				r.Shell = strPtr("/usr/sbin/nologin")
+			}),
+			apply: true,
+			wantCmd: &fakeUserCmd{
+				Name: "useradd",
+				Args: []string{"--system", "--uid", "500", "--shell", "/usr/sbin/nologin", "nginx"},
+			},
+		},
+		{
+			// We can't tell if an existing user is a system user,
+			// so this must not cause a change, even for a
+			// non-system UID.
+			name:   "system-ignored-when-exists",
+			passwd: "james:x:1000:1000::/home/james/:/bin/bash",
+			group:  "james:x:1000:",
+			res:    mkUser("james", "exists", func(r *UserRes) { r.System = true }),
+			apply:  true,
+			wantOK: true,
+		},
+		{ //nolint:gosec // G101: fake passwd entry, not a credential
+			// usermod has no --system flag, so it must not be
+			// passed.
+			name:   "system-not-passed-to-usermod",
+			passwd: "nginx:x:500:500::/var/lib/nginx/:/bin/bash",
+			group:  "nginx:x:500:",
+			res: mkUser("nginx", "exists", func(r *UserRes) {
+				r.System = true
+				r.Shell = strPtr("/usr/sbin/nologin")
+			}),
+			apply: true,
+			wantCmd: &fakeUserCmd{
+				Name: "usermod",
+				Args: []string{"--shell", "/usr/sbin/nologin", "nginx"},
 			},
 		},
 		{

@@ -88,6 +88,17 @@ type UserRes struct {
 	// `/bin/bash` or `/usr/sbin/nologin`.
 	Shell *string `lang:"shell" yaml:"shell"`
 
+	// System specifies that this should be a system account. This is the
+	// equivalent of the --system flag in `useradd`. A system user gets its
+	// UID (and the GID of any group created for it) from the SYS_UID_MIN to
+	// SYS_UID_MAX range in /etc/login.defs unless UID is also set, has no
+	// password aging, and doesn't get a home directory created for it. This
+	// only takes effect when the user is created. It is not checked or
+	// changed for a user that already exists, since `usermod` can't change
+	// it, and there is no reliable way to tell if an existing user is a
+	// "system" user.
+	System bool `lang:"system" yaml:"system"`
+
 	// AllowDuplicateUID is needed for a UID to be non-unique. This is rare
 	// but happens if you want more than one username to access the
 	// resources of the same UID. See the --non-unique flag in `useradd`.
@@ -360,6 +371,9 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 		} else {
 			cmdName = "useradd"
 			obj.init.Logf("adding user: %s", obj.Name())
+			if obj.System { // only valid for useradd
+				args = append(args, "--system")
+			}
 		}
 		if obj.AllowDuplicateUID {
 			args = append(args, "--non-unique")
@@ -457,6 +471,10 @@ func (obj *UserRes) Cmp(r engine.Res) error {
 		if *obj.Shell != *res.Shell {
 			return fmt.Errorf("the Shell differs")
 		}
+	}
+
+	if obj.System != res.System {
+		return fmt.Errorf("the System differs")
 	}
 
 	if obj.AllowDuplicateUID != res.AllowDuplicateUID {

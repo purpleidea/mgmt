@@ -275,6 +275,97 @@ func TestGroupCheckApply_Create(t *testing.T) {
 	}
 }
 
+// TestGroupCheckApply_CreateSystem adds a brand-new system group.
+func TestGroupCheckApply_CreateSystem(t *testing.T) {
+	f := &fakeGroupFuncs{}
+	f.install(t)
+
+	res := mkGroup("nginx", "exists", func(r *GroupRes) {
+		r.System = true
+		r.GID = u32Ptr(500)
+	})
+	if err := res.Init(fakeGroupInit(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOK, err := res.CheckApply(context.Background(), true)
+	if err != nil {
+		t.Fatalf("func CheckApply: unexpected error: %v", err)
+	}
+	if checkOK {
+		t.Errorf("expected checkOK=false on create; got true")
+	}
+	want := fakeGroupCmd{Name: "groupadd", Args: []string{"--system", "-g", "500", "nginx"}}
+	if len(f.cmds) != 1 || !reflect.DeepEqual(f.cmds[0], want) {
+		t.Errorf("expected %v; got %v", want, f.cmds)
+	}
+}
+
+// TestGroupCheckApply_SystemIgnoredWhenExists asserts that System is a no-op
+// for an existing group, since we can't tell if it's a system group.
+func TestGroupCheckApply_SystemIgnoredWhenExists(t *testing.T) {
+	f := &fakeGroupFuncs{}
+	f.addGroup(&user.Group{Gid: "1000", Name: "wheel"})
+	f.install(t)
+
+	res := mkGroup("wheel", "exists", func(r *GroupRes) { r.System = true })
+	if err := res.Init(fakeGroupInit(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOK, err := res.CheckApply(context.Background(), true)
+	if err != nil {
+		t.Fatalf("func CheckApply: unexpected error: %v", err)
+	}
+	if !checkOK {
+		t.Errorf("expected no-op (checkOK=true); got false")
+	}
+	if len(f.cmds) != 0 {
+		t.Errorf("expected no commands; got %v", f.cmds)
+	}
+}
+
+// TestGroupCheckApply_SystemNotPassedToGroupmod asserts that System doesn't
+// leak into groupmod, which has no --system flag.
+func TestGroupCheckApply_SystemNotPassedToGroupmod(t *testing.T) {
+	f := &fakeGroupFuncs{}
+	f.addGroup(&user.Group{Gid: "1000", Name: "wheel"})
+	f.install(t)
+
+	res := mkGroup("wheel", "exists", func(r *GroupRes) {
+		r.System = true
+		r.GID = u32Ptr(2000)
+	})
+	if err := res.Init(fakeGroupInit(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	checkOK, err := res.CheckApply(context.Background(), true)
+	if err != nil {
+		t.Fatalf("func CheckApply: unexpected error: %v", err)
+	}
+	if checkOK {
+		t.Errorf("expected checkOK=false (GID differs); got true")
+	}
+	want := fakeGroupCmd{Name: "groupmod", Args: []string{"-g", "2000", "wheel"}}
+	if len(f.cmds) != 1 || !reflect.DeepEqual(f.cmds[0], want) {
+		t.Errorf("expected %v; got %v", want, f.cmds)
+	}
+}
+
+// TestGroupCmp_System asserts that two otherwise identical resources which only
+// differ in the System field are not equivalent.
+func TestGroupCmp_System(t *testing.T) {
+	a := mkGroup("nginx", "exists", func(r *GroupRes) { r.System = true })
+	b := mkGroup("nginx", "exists")
+	if err := a.Cmp(b); err == nil {
+		t.Errorf("expected error when System differs; got nil")
+	}
+	if err := a.Cmp(mkGroup("nginx", "exists", func(r *GroupRes) { r.System = true })); err != nil {
+		t.Errorf("cmp: unexpected error: %v", err)
+	}
+}
+
 // TestGroupCheckApply_Delete removes an existing group.
 func TestGroupCheckApply_Delete(t *testing.T) {
 	f := &fakeGroupFuncs{}

@@ -61,6 +61,15 @@ type GroupRes struct {
 
 	// GID is the group's gid.
 	GID *uint32 `lang:"gid" yaml:"gid"`
+
+	// System specifies that this should be a system group. This is the
+	// equivalent of the --system flag in `groupadd`. A system group gets
+	// its GID from the SYS_GID_MIN to SYS_GID_MAX range in /etc/login.defs
+	// unless GID is also set. This only takes effect when the group is
+	// created. It is not checked or changed for a group that already
+	// exists, since `groupmod` can't change it, and there is no reliable
+	// way to tell if an existing group is a "system" group.
+	System bool `lang:"system" yaml:"system"`
 }
 
 // Default returns some sensible defaults for this resource.
@@ -202,6 +211,9 @@ func (obj *GroupRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 		} else {
 			obj.init.Logf("Adding group: %s", obj.Name())
 			cmdName = "groupadd"
+			if obj.System { // only valid for groupadd
+				args = append(args, "--system")
+			}
 		}
 		if obj.GID != nil {
 			args = append(args, "-g", strconv.FormatUint(uint64(*obj.GID), 10))
@@ -239,6 +251,9 @@ func (obj *GroupRes) Cmp(r engine.Res) error {
 		if *obj.GID != *res.GID {
 			return fmt.Errorf("the GID differs")
 		}
+	}
+	if obj.System != res.System {
+		return fmt.Errorf("the System differs")
 	}
 	return nil
 }

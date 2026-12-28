@@ -391,7 +391,15 @@ func (obj *UserRes) CheckApply(ctx context.Context, apply bool) (bool, error) {
 			args = append(args, "--groups", strings.Join(obj.Groups, ","))
 		}
 		if obj.HomeDir != nil {
-			args = append(args, "--home", filepath.Clean(*obj.HomeDir))
+			// The useradd and usermod tools spell this differently.
+			// Even though useradd also accepts --home because it's
+			// an unambiguous prefix of --home-dir, don't rely on
+			// it.
+			flag := "--home" // usermod
+			if cmdName == "useradd" {
+				flag = "--home-dir"
+			}
+			args = append(args, flag, filepath.Clean(*obj.HomeDir))
 		}
 		if obj.Shell != nil {
 			args = append(args, "--shell", *obj.Shell)

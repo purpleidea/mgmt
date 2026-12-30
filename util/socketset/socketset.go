@@ -73,8 +73,7 @@ func NewSocketSet(groups uint32, name string, proto int) (*SocketSet, error) {
 	if err := unix.Bind(fdEvents, &unix.SockaddrNetlink{
 		Family: unix.AF_NETLINK,
 		Groups: groups,
-		//nolint:gosec // G115: a process ID is always non-negative and fits
-		Pid: uint32(os.Getpid()), // set PID to our process
+		Pid:    0, // let the kernel pick, our PID only works for one socket
 	}); err != nil {
 		return nil, errwrap.Wrapf(err, "error binding netlink socket")
 	}
